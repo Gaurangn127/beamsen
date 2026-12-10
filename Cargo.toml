@@ -1,0 +1,31 @@
+[package]
+name = "beamsen"
+version = "0.1.0"
+edition = "2024"
+description = "Beam a screen, application window, or set of windows live to other devices"
+license = "GPL-3.0-only"
+
+[features]
+default = []
+# Enable OpenH264 software H.264 encoding (requires a C/C++ compiler toolchain, e.g. MSVC cl.exe, and HTTPS/localhost for browser WebCodecs).
+h264 = ["dep:openh264"]
+
+[dependencies]
+anyhow = "1.0"
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4.6", features = ["derive"] }
+fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+local-ip-address = "0.6"
+openh264 = { version = "0.9", optional = true }
+qrcode = { version = "0.15", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-capture = "2.0"
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = "z"
+codegen-units = 1

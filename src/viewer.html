@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>beamsen viewer</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0b0d10;
+      color: #e6edf3;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      touch-action: manipulation;
+    }
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      max-width: 100%;
+      max-height: 100%;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    canvas.cover { object-fit: cover; }
+    .hud {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    .hud.hidden { opacity: 0; }
+    .pill, button {
+      pointer-events: auto;
+      background: rgba(18, 22, 28, 0.78);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+      color: #e6edf3;
+      font-size: 12px;
+      padding: 6px 12px;
+    }
+    .actions { display: flex; gap: 6px; }
+    button { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <canvas id="screen"></canvas>
+    <div class="hud" id="hud">
+      <div class="pill" id="status">Connecting...</div>
+      <div class="actions">
+        <button id="fitBtn" type="button">Fit</button>
+        <button id="fsBtn" type="button">Fullscreen</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('screen');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const hudEl = document.getElementById('hud');
+    const fitBtn = document.getElementById('fitBtn');
+    const fsBtn = document.getElementById('fsBtn');
+
+    let hudTimer = null;
+    function flashHud() {
+      hudEl.classList.remove('hidden');
+      clearTimeout(hudTimer);
+      hudTimer = setTimeout(() => hudEl.classList.add('hidden'), 3000);
+    }
+    document.getElementById('stage').addEventListener('click', flashHud);
+    flashHud();
+
+    fitBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      canvas.classList.toggle('cover');
+      fitBtn.textContent = canvas.classList.contains('cover') ? 'Fill' : 'Fit';
+    });
+
+    fsBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        await document.exitFullscreen().catch(() => {});
+      }
+    });
+
+    let decoder = null;
+    let decoderReady = false;
+    let framesThisSec = 0;
+    let currentFps = 0;
+    let lastDims = '';
+
+    setInterval(() => {
+      currentFps = framesThisSec;
+      framesThisSec = 0;
+      if (lastDims) {
+        statusEl.textContent = `${lastDims} · ${currentFps} fps`;
+      }
+    }, 1000);
+
+    function ensureCanvasSize(w, h) {
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      lastDims = `${w}x${h}`;
+    }
+
+    function ensureH264Decoder() {
+      if (decoder && decoder.state === 'configured') return true;
+      if (!('VideoDecoder' in window)) {
+        statusEl.textContent = 'H.264 WebCodecs requires HTTPS or localhost';
+        return false;
+      }
+      decoder = new VideoDecoder({
+        output(frame) {
+          ensureCanvasSize(frame.displayWidth, frame.displayHeight);
+          ctx.drawImage(frame, 0, 0);
+          frame.close();
+          framesThisSec++;
+        },
+        error(err) {
+          console.error('VideoDecoder error:', err);
+          decoderReady = false;
+        },
+      });
+      decoder.configure({
+        codec: 'avc1.42E01F',
+        optimizeForLatency: true,
+      });
+      decoderReady = false;
+      return true;
+    }
+
+    let decodingJpeg = false;
+    let pendingJpeg = null;
+
+    async function renderJpeg(w, h, bytes) {
+      if (decodingJpeg) {
+        pendingJpeg = { w, h, bytes };
+        return;
+      }
+      decodingJpeg = true;
+      try {
+        const blob = new Blob([bytes], { type: 'image/jpeg' });
+        const bitmap = await createImageBitmap(blob);
+        ensureCanvasSize(w, h);
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        framesThisSec++;
+      } catch (err) {
+        console.error('JPEG render error:', err);
+      } finally {
+        decodingJpeg = false;
+        if (pendingJpeg) {
+          const next = pendingJpeg;
+          pendingJpeg = null;
+          renderJpeg(next.w, next.h, next.bytes);
+        }
+      }
+    }
+
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        statusEl.textContent = 'Connected, waiting for frames...';
+      };
+
+      ws.onmessage = (event) => {
+        const buf = event.data;
+        if (!(buf instanceof ArrayBuffer) || buf.byteLength < 17) return;
+
+        const view = new DataView(buf);
+        const kind = view.getUint8(0);
+        const width = view.getUint32(1, true);
+        const height = view.getUint32(5, true);
+        const timestampUs = Number(view.getBigUint64(9, true));
+        const payload = new Uint8Array(buf, 17);
+
+        if (kind === 0x10) {
+          renderJpeg(width, height, payload);
+        } else if (kind === 0x01 || kind === 0x02) {
+          if (!ensureH264Decoder()) return;
+          const isKey = kind === 0x01;
+          if (!decoderReady && !isKey) return;
+          decoderReady = true;
+          decoder.decode(new EncodedVideoChunk({
+            type: isKey ? 'key' : 'delta',
+            timestamp: timestampUs,
+            data: payload,
+          }));
+        }
+      };
+
+      ws.onclose = () => {
+        statusEl.textContent = 'Disconnected — retrying...';
+        decoderReady = false;
+        setTimeout(connect, 1000);
+      };
+    }
+
+    connect();
+  </script>
+</body>
+</html>
