@@ -30,6 +30,7 @@ pub struct PresetConfig {
     pub bitrate_kbps: Option<u32>,
     pub codec: Option<String>,
     pub port: Option<u16>,
+    pub tls: Option<bool>,
     #[serde(default)]
     pub sources: Vec<PresetSource>,
 }
@@ -255,9 +256,9 @@ pub fn write_starter_file(path: &Path) -> Result<()> {
 
 [presets.meet-companion]
 layout = "stack"
-fps = 15
-max_width = 1280
-quality = 75
+fps = 30
+max_width = 960
+quality = 65
 port = 8080
 
 [[presets.meet-companion.sources]]
@@ -270,9 +271,9 @@ crop = "72%,0,28%,100%"
 
 [presets.discord-chat]
 layout = "stack"
-fps = 15
-max_width = 900
-quality = 80
+fps = 30
+max_width = 960
+quality = 70
 
 [[presets.discord-chat.sources]]
 window = "Discord"
@@ -314,12 +315,13 @@ mod tests {
             "meet".into(),
             PresetConfig {
                 layout: Some(LayoutMode::Stack),
-                fps: Some(15),
-                max_width: Some(1280),
-                quality: Some(75),
+                fps: Some(30),
+                max_width: Some(960),
+                quality: Some(65),
                 bitrate_kbps: None,
                 codec: Some("jpeg".into()),
                 port: Some(8080),
+                tls: Some(false),
                 sources: vec![
                     PresetSource::from_source_spec(&spec1),
                     PresetSource::from_source_spec(&spec2),
@@ -331,7 +333,7 @@ mod tests {
         let parsed: PresetFile = toml::from_str(&toml_text).unwrap();
         let loaded = &parsed.presets["meet"];
         assert_eq!(loaded.layout, Some(LayoutMode::Stack));
-        assert_eq!(loaded.fps, Some(15));
+        assert_eq!(loaded.fps, Some(30));
         assert_eq!(loaded.sources.len(), 2);
 
         let roundtrip_spec = loaded.sources[1].to_source_spec().unwrap();

@@ -74,7 +74,7 @@
 
   <script>
     const canvas = document.getElementById('screen');
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     const statusEl = document.getElementById('status');
     const hudEl = document.getElementById('hud');
     const fitBtn = document.getElementById('fitBtn');
@@ -126,11 +126,35 @@
       lastDims = `${w}x${h}`;
     }
 
-    function ensureH264Decoder() {
-      if (decoder && decoder.state === 'configured') return true;
+    function hex2(b) {
+      return b.toString(16).toUpperCase().padStart(2, '0');
+    }
+
+    function extractH264CodecString(bytes) {
+      for (let i = 0; i + 4 < bytes.length; i++) {
+        let nalIdx = -1;
+        if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) {
+          nalIdx = i + 3;
+        } else if (i + 5 < bytes.length && bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) {
+          nalIdx = i + 4;
+        }
+        if (nalIdx !== -1 && nalIdx + 3 < bytes.length && (bytes[nalIdx] & 0x1F) === 7) {
+          return `avc1.${hex2(bytes[nalIdx + 1])}${hex2(bytes[nalIdx + 2])}${hex2(bytes[nalIdx + 3])}`;
+        }
+      }
+      return null;
+    }
+
+    let currentCodec = '';
+
+    function ensureH264Decoder(codecStr) {
+      if (decoder && decoder.state === 'configured' && currentCodec === codecStr) return true;
       if (!('VideoDecoder' in window)) {
-        statusEl.textContent = 'H.264 WebCodecs requires HTTPS or localhost';
+        statusEl.textContent = 'H.264 WebCodecs requires HTTPS or localhost (--tls)';
         return false;
+      }
+      if (decoder && decoder.state !== 'closed') {
+        try { decoder.close(); } catch (_) {}
       }
       decoder = new VideoDecoder({
         output(frame) {
@@ -142,12 +166,14 @@
         error(err) {
           console.error('VideoDecoder error:', err);
           decoderReady = false;
+          currentCodec = '';
         },
       });
       decoder.configure({
-        codec: 'avc1.42E01F',
+        codec: codecStr,
         optimizeForLatency: true,
       });
+      currentCodec = codecStr;
       decoderReady = false;
       return true;
     }
@@ -203,9 +229,10 @@
         if (kind === 0x10) {
           renderJpeg(width, height, payload);
         } else if (kind === 0x01 || kind === 0x02) {
-          if (!ensureH264Decoder()) return;
           const isKey = kind === 0x01;
-          if (!decoderReady && !isKey) return;
+          if (!isKey && (!decoder || !decoderReady || decoder.state !== 'configured')) return;
+          const codecStr = isKey ? (extractH264CodecString(payload) || currentCodec || 'avc1.42E01F') : currentCodec;
+          if (!ensureH264Decoder(codecStr)) return;
           decoderReady = true;
           decoder.decode(new EncodedVideoChunk({
             type: isKey ? 'key' : 'delta',

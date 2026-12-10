@@ -13,17 +13,28 @@ h264 = ["dep:openh264"]
 [dependencies]
 anyhow = "1.0"
 axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 clap = { version = "4.6", features = ["derive"] }
 fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 local-ip-address = "0.6"
 openh264 = { version = "0.9", optional = true }
 qrcode = { version = "0.15", default-features = false }
+rcgen = "0.14"
 serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 toml = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_WindowsAndMessaging",
+] }
 windows-capture = "2.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]

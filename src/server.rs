@@ -1,45 +1,60 @@
-//! Embedded HTTP + WebSocket streaming server and terminal QR code printer.
+//! Embedded HTTP/HTTPS + WebSocket streaming server with TCP_NODELAY and terminal QR code printer.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{
     Router,
+    body::Bytes,
     extract::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     response::{Html, IntoResponse},
     routing::get,
+    serve::ListenerExt,
+};
+use axum_server::{
+    Handle,
+    accept::NoDelayAcceptor,
+    tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
 use qrcode::{QrCode, render::unicode};
 use tokio::sync::{Notify, RwLock, broadcast};
+
+use crate::capture::FrameHub;
 
 const VIEWER_HTML: &str = include_str!("viewer.html");
 
 #[derive(Clone)]
 struct AppState {
-    tx: broadcast::Sender<Arc<Vec<u8>>>,
-    last_key_packet: Arc<RwLock<Option<Arc<Vec<u8>>>>>,
+    tx: broadcast::Sender<Bytes>,
+    hub: Arc<FrameHub>,
+    last_key_packet: Arc<RwLock<Option<Bytes>>>,
     force_keyframe: Arc<AtomicBool>,
     wake_pipeline: Arc<Notify>,
 }
 
-/// Start the HTTP + WebSocket server and print the LAN URL + QR code.
+/// Start the HTTP or auto-HTTPS + WebSocket server and print the LAN URL + QR code.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_server(
     port: u16,
-    tx: broadcast::Sender<Arc<Vec<u8>>>,
-    last_key_packet: Arc<RwLock<Option<Arc<Vec<u8>>>>>,
+    tls: bool,
+    tx: broadcast::Sender<Bytes>,
+    hub: Arc<FrameHub>,
+    last_key_packet: Arc<RwLock<Option<Bytes>>>,
     force_keyframe: Arc<AtomicBool>,
     wake_pipeline: Arc<Notify>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let state = AppState {
         tx,
+        hub,
         last_key_packet,
         force_keyframe,
         wake_pipeline,
@@ -50,26 +65,82 @@ pub async fn run_server(
         .with_state(state);
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = tokio::net::TcpListener::bind(bind_addr)
-        .await
-        .with_context(|| format!("Failed to bind HTTP server on {bind_addr}"))?;
-
     let lan_ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let url = format!("http://{lan_ip}:{port}");
+    let scheme = if tls { "https" } else { "http" };
+    let url = format!("{scheme}://{lan_ip}:{port}");
 
-    println!("\nStream ready!");
-    println!("  Local: http://127.0.0.1:{port}");
-    println!("  LAN:   {url}");
-    println!("\nScan on your phone (same Wi-Fi):\n");
-    print_qr(&url);
-    println!("\nPress Ctrl+C to stop.\n");
+    if tls {
+        let std_listener = std::net::TcpListener::bind(bind_addr)
+            .with_context(|| format!("Failed to bind HTTPS server on {bind_addr}"))?;
+        let (cert_pem, key_pem) = generate_self_signed_pem(lan_ip)?;
+        let tls_config = RustlsConfig::from_pem(cert_pem, key_pem)
+            .await
+            .context("Failed to initialize Rustls server config")?;
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .context("HTTP server error")?;
+        print_banner(scheme, lan_ip, port, &url, true);
+
+        let handle: Handle<SocketAddr> = Handle::new();
+        let shutdown_handle = handle.clone();
+        tokio::spawn(async move {
+            shutdown.await;
+            shutdown_handle.graceful_shutdown(Some(Duration::from_secs(2)));
+        });
+
+        let acceptor = RustlsAcceptor::new(tls_config).acceptor(NoDelayAcceptor::new());
+        axum_server::from_tcp(std_listener)
+            .context("Failed to wrap TCP listener for HTTPS")?
+            .acceptor(acceptor)
+            .handle(handle)
+            .serve(app.into_make_service())
+            .await
+            .context("HTTPS server error")?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(bind_addr)
+            .await
+            .with_context(|| format!("Failed to bind HTTP server on {bind_addr}"))?
+            .tap_io(|tcp_stream| {
+                let _ = tcp_stream.set_nodelay(true);
+            });
+
+        print_banner(scheme, lan_ip, port, &url, false);
+
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown)
+            .await
+            .context("HTTP server error")?;
+    }
 
     Ok(())
+}
+
+fn generate_self_signed_pem(lan_ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>)> {
+    let mut sans = vec![
+        lan_ip.to_string(),
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+    ];
+    sans.sort();
+    sans.dedup();
+    let certified = rcgen::generate_simple_self_signed(sans)
+        .context("Failed to generate self-signed TLS certificate")?;
+    Ok((
+        certified.cert.pem().into_bytes(),
+        certified.signing_key.serialize_pem().into_bytes(),
+    ))
+}
+
+fn print_banner(scheme: &str, lan_ip: IpAddr, port: u16, url: &str, tls: bool) {
+    println!("\nStream ready!");
+    println!("  Local: {scheme}://127.0.0.1:{port}");
+    println!("  LAN:   {scheme}://{lan_ip}:{port}");
+    if tls {
+        println!(
+            "  TLS:   Self-signed HTTPS enabled (first visit on phone: tap Advanced -> Proceed)"
+        );
+    }
+    println!("\nScan on your phone (same Wi-Fi):\n");
+    print_qr(url);
+    println!("\nPress Ctrl+C to stop.\n");
 }
 
 async fn index_handler() -> impl IntoResponse {
@@ -84,16 +155,13 @@ async fn ws_handler(
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
+    let _viewer_guard = state.hub.viewer_guard();
     let mut rx = state.tx.subscribe();
 
     // Send the most recent cached frame/keyframe immediately so static windows show up right away.
     let cached = { state.last_key_packet.read().await.clone() };
     if let Some(packet) = cached {
-        if socket
-            .send(Message::Binary((*packet).clone().into()))
-            .await
-            .is_err()
-        {
+        if socket.send(Message::Binary(packet)).await.is_err() {
             return;
         }
     } else {
@@ -120,11 +188,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                     await_keyframe = false;
                 }
 
-                if socket
-                    .send(Message::Binary((*packet).clone().into()))
-                    .await
-                    .is_err()
-                {
+                if socket.send(Message::Binary(packet)).await.is_err() {
                     break;
                 }
             }
@@ -151,5 +215,21 @@ fn print_qr(url: &str) {
         Err(err) => {
             eprintln!("Could not generate QR code ({err}); open {url} manually.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn self_signed_tls_config_initializes() {
+        let (cert, key) = generate_self_signed_pem(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)))
+            .expect("generate self-signed cert");
+        assert!(cert.starts_with(b"-----BEGIN CERTIFICATE-----"));
+        assert!(key.starts_with(b"-----BEGIN PRIVATE KEY-----"));
+        let _cfg = RustlsConfig::from_pem(cert, key)
+            .await
+            .expect("RustlsConfig::from_pem should accept rcgen output");
     }
 }

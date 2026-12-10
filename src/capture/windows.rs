@@ -1,8 +1,11 @@
-//! Windows Graphics Capture backend powered by `windows-capture`.
+//! Windows Graphics Capture backend and cloaked/blank-frame guards.
 
+use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
@@ -14,6 +17,7 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 use super::{CaptureSourceInfo, CaptureTarget, RawFrame, SourceKind, SourceSink};
+use crate::compose::CropRect;
 
 pub struct WindowsCaptureHandle {
     control: CaptureControl<CaptureHandler, anyhow::Error>,
@@ -29,14 +33,17 @@ impl WindowsCaptureHandle {
 
 struct HandlerFlags {
     sink: SourceSink,
-    min_interval: Duration,
+    crop: Option<CropRect>,
+    guard_interval: Duration,
 }
 
 struct CaptureHandler {
     sink: SourceSink,
-    min_interval: Duration,
+    crop: Option<CropRect>,
+    guard_interval: Duration,
     start: Instant,
     last_sent: Option<Instant>,
+    sent_initial: bool,
     scratch: Vec<u8>,
 }
 
@@ -47,9 +54,11 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
             sink: ctx.flags.sink,
-            min_interval: ctx.flags.min_interval,
+            crop: ctx.flags.crop,
+            guard_interval: ctx.flags.guard_interval,
             start: Instant::now(),
             last_sent: None,
+            sent_initial: false,
             scratch: Vec::new(),
         })
     }
@@ -59,29 +68,61 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         frame: &mut Frame,
         _capture_control: InternalCaptureControl,
     ) -> Result<()> {
+        // Avoid mapping GPU textures when no viewer is connected (after caching 1 initial frame).
+        if self.sent_initial && !self.sink.has_viewers() {
+            return Ok(());
+        }
+
+        // Software guard uses a 15% slack so slight WGC jitter never halves FPS.
         let now = Instant::now();
         if let Some(last) = self.last_sent
-            && now.duration_since(last) < self.min_interval
+            && now.duration_since(last) < self.guard_interval
         {
             return Ok(());
         }
 
-        let width = frame.width();
-        let height = frame.height();
-        if width == 0 || height == 0 {
+        let src_w = frame.width();
+        let src_h = frame.height();
+        if src_w < 2 || src_h < 2 {
             return Ok(());
         }
 
-        let buffer = frame.buffer().context("Failed to map captured frame")?;
+        // Apply crop on GPU (`CopySubresourceRegion`) whenever possible to cut GPU->CPU copy cost.
+        let (buffer, out_w, out_h, already_cropped) = if let Some(crop_rect) = self.crop {
+            let (l, t, w, h) = crop_rect.resolve(src_w, src_h);
+            let sx = (l.floor() as u32).min(src_w.saturating_sub(2));
+            let sy = (t.floor() as u32).min(src_h.saturating_sub(2));
+            let cw = (w.round() as u32).clamp(2, src_w - sx);
+            let ch = (h.round() as u32).clamp(2, src_h - sy);
+            let buf = frame
+                .buffer_crop(sx, sy, sx + cw, sy + ch)
+                .context("Failed to map cropped GPU frame")?;
+            (buf, cw, ch, true)
+        } else {
+            let buf = frame.buffer().context("Failed to map captured frame")?;
+            (buf, src_w, src_h, false)
+        };
+
         let bgra_slice = buffer.as_nopadding_buffer(&mut self.scratch);
 
+        // Skip uninitialized/cleared DWM transition frames (all [0, 0, 0, 0]).
+        if self.sent_initial && is_uninitialized_bgra(bgra_slice) {
+            return Ok(());
+        }
+
+        let mut bgra = self.sink.take_buffer();
+        bgra.clear();
+        bgra.extend_from_slice(bgra_slice);
+
         self.sink.push(RawFrame {
-            width,
-            height,
+            width: out_w,
+            height: out_h,
             timestamp_us: self.start.elapsed().as_micros() as u64,
-            bgra: bgra_slice.to_vec(),
+            bgra,
+            already_cropped,
         });
         self.last_sent = Some(now);
+        self.sent_initial = true;
         Ok(())
     }
 
@@ -143,11 +184,17 @@ pub fn list_sources() -> Result<Vec<CaptureSourceInfo>> {
 
 pub fn start_capture(
     target: CaptureTarget,
+    crop: Option<CropRect>,
     max_fps: u32,
     sink: SourceSink,
 ) -> Result<WindowsCaptureHandle> {
-    let min_interval = Duration::from_secs_f64(1.0 / f64::from(max_fps.max(1)));
-    let flags = HandlerFlags { sink, min_interval };
+    let os_interval = Duration::from_secs_f64(1.0 / f64::from(max_fps.max(1)));
+    let guard_interval = os_interval.mul_f64(0.85);
+    let flags = HandlerFlags {
+        sink,
+        crop,
+        guard_interval,
+    };
 
     match target {
         CaptureTarget::MonitorIndex(idx) => {
@@ -160,7 +207,7 @@ pub fn start_capture(
                 CursorCaptureSettings::Default,
                 DrawBorderSettings::WithoutBorder,
                 SecondaryWindowSettings::Default,
-                MinimumUpdateIntervalSettings::Custom(min_interval),
+                MinimumUpdateIntervalSettings::Custom(os_interval),
                 DirtyRegionSettings::Default,
                 ColorFormat::Bgra8,
                 flags,
@@ -176,16 +223,18 @@ pub fn start_capture(
                 .nth(idx.saturating_sub(1))
                 .ok_or_else(|| anyhow!("Window index #{idx} not found (run `beamsen list`)"))?;
             warn_if_minimized(&window, &title);
+            warn_if_cloaked(&window, &title);
             println!("Capturing window #{idx}: {title}");
-            start_window_capture(window, min_interval, flags)
+            start_window_capture(window, os_interval, flags)
         }
         CaptureTarget::WindowTitle(needle) => {
             let windows = named_windows()?;
             let (window, title, _) = find_matching_window(windows, &needle)
                 .ok_or_else(|| anyhow!("No visible window title or process matches '{needle}'"))?;
             warn_if_minimized(&window, &title);
+            warn_if_cloaked(&window, &title);
             println!("Capturing window: {title}");
-            start_window_capture(window, min_interval, flags)
+            start_window_capture(window, os_interval, flags)
         }
         CaptureTarget::Portal => {
             anyhow::bail!(
@@ -248,9 +297,28 @@ fn warn_if_minimized(window: &Window, title: &str) {
     }
 }
 
+fn warn_if_cloaked(window: &Window, title: &str) {
+    let hwnd = HWND(window.as_raw_hwnd());
+    let mut cloaked: u32 = 0;
+    let res = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    if res.is_ok() && cloaked != 0 {
+        eprintln!(
+            "Warning: '{title}' is cloaked (likely on another Windows Virtual Desktop). \
+             Pin it via Win+Tab -> 'Show this window on all desktops' or it will pause/go black."
+        );
+    }
+}
+
 fn start_window_capture(
     window: Window,
-    min_interval: Duration,
+    os_interval: Duration,
     flags: HandlerFlags,
 ) -> Result<WindowsCaptureHandle> {
     let settings = Settings::new(
@@ -258,7 +326,7 @@ fn start_window_capture(
         CursorCaptureSettings::Default,
         DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Custom(min_interval),
+        MinimumUpdateIntervalSettings::Custom(os_interval),
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
         flags,
@@ -268,9 +336,25 @@ fn start_window_capture(
     Ok(WindowsCaptureHandle { control })
 }
 
+/// Detect an uninitialized/cleared DWM transition surface where sampled pixels are all [0, 0, 0, 0].
+fn is_uninitialized_bgra(bgra: &[u8]) -> bool {
+    let pixels = bgra.len() / 4;
+    if pixels == 0 {
+        return true;
+    }
+    let step = (pixels / 64).max(1);
+    for idx in (0..pixels).step_by(step) {
+        let p = &bgra[idx * 4..idx * 4 + 4];
+        if p != [0, 0, 0, 0] {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_beamsen_cli_console;
+    use super::*;
 
     #[test]
     fn skips_console_running_beamsen_command() {
@@ -286,5 +370,17 @@ mod tests {
             "#general-chat | Team TEJAS - Discord",
             "Discord.exe"
         ));
+    }
+
+    #[test]
+    fn detects_uninitialized_transparent_frames_only() {
+        let blank = vec![0u8; 400];
+        assert!(is_uninitialized_bgra(&blank));
+
+        let mut dark_video = vec![0u8; 400];
+        for px in dark_video.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        assert!(!is_uninitialized_bgra(&dark_video));
     }
 }

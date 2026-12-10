@@ -3,6 +3,8 @@
 mod capture;
 mod compose;
 mod encode;
+#[cfg(target_os = "windows")]
+mod encode_mf;
 mod preset;
 mod server;
 
@@ -13,6 +15,7 @@ use std::sync::{
 };
 
 use anyhow::{Result, bail};
+use axum::body::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::sync::{Notify, RwLock, broadcast};
 
@@ -87,15 +90,15 @@ struct ShareArgs {
     #[arg(long, value_enum)]
     layout: Option<LayoutMode>,
 
-    /// Maximum capture/encode FPS [default: 15].
+    /// Maximum capture/encode FPS [default: 30].
     #[arg(long)]
     fps: Option<u32>,
 
-    /// Maximum output width in pixels (0 = native resolution for single uncropped source) [default: 1280].
+    /// Maximum output width in pixels (0 = native resolution for single uncropped source) [default: 960].
     #[arg(long)]
     max_width: Option<u32>,
 
-    /// JPEG quality (1-100) when using jpeg codec [default: 75].
+    /// JPEG quality (1-100) when using jpeg codec [default: 65].
     #[arg(long)]
     quality: Option<u8>,
 
@@ -107,7 +110,11 @@ struct ShareArgs {
     #[arg(long, value_enum)]
     codec: Option<CliCodec>,
 
-    /// Local HTTP/WebSocket port [default: 8080].
+    /// Enable auto self-signed HTTPS (--tls); auto-enabled when `--codec h264` is used.
+    #[arg(long)]
+    tls: bool,
+
+    /// Local HTTP/HTTPS port [default: 8080].
     #[arg(long)]
     port: Option<u16>,
 }
@@ -145,7 +152,7 @@ enum PresetCommand {
 #[derive(Clone, Copy, ValueEnum)]
 enum CliCodec {
     Jpeg,
-    #[cfg(feature = "h264")]
+    #[cfg(any(target_os = "windows", feature = "h264"))]
     H264,
 }
 
@@ -153,10 +160,10 @@ impl CliCodec {
     fn parse_name(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "jpeg" | "jpg" => Ok(Self::Jpeg),
-            #[cfg(feature = "h264")]
+            #[cfg(any(target_os = "windows", feature = "h264"))]
             "h264" => Ok(Self::H264),
-            #[cfg(not(feature = "h264"))]
-            "h264" => bail!("Preset requests codec 'h264', but this binary was built without `--features h264`"),
+            #[cfg(not(any(target_os = "windows", feature = "h264")))]
+            "h264" => bail!("Preset requests codec 'h264', but on non-Windows hosts this binary was built without `--features h264`"),
             other => bail!("Unknown codec '{other}' in preset (expected `jpeg` or `h264`)"),
         }
     }
@@ -164,8 +171,16 @@ impl CliCodec {
     fn as_name(self) -> &'static str {
         match self {
             Self::Jpeg => "jpeg",
-            #[cfg(feature = "h264")]
+            #[cfg(any(target_os = "windows", feature = "h264"))]
             Self::H264 => "h264",
+        }
+    }
+
+    fn is_h264(self) -> bool {
+        match self {
+            Self::Jpeg => false,
+            #[cfg(any(target_os = "windows", feature = "h264"))]
+            Self::H264 => true,
         }
     }
 }
@@ -174,7 +189,7 @@ impl From<CliCodec> for CodecKind {
     fn from(value: CliCodec) -> Self {
         match value {
             CliCodec::Jpeg => CodecKind::Jpeg,
-            #[cfg(feature = "h264")]
+            #[cfg(any(target_os = "windows", feature = "h264"))]
             CliCodec::H264 => CodecKind::H264,
         }
     }
@@ -265,15 +280,15 @@ async fn run_share(args: ShareArgs) -> Result<()> {
     let fps = args
         .fps
         .or_else(|| loaded_preset.as_ref().and_then(|p| p.fps))
-        .unwrap_or(15);
+        .unwrap_or(30);
     let max_width = args
         .max_width
         .or_else(|| loaded_preset.as_ref().and_then(|p| p.max_width))
-        .unwrap_or(1280);
+        .unwrap_or(960);
     let quality = args
         .quality
         .or_else(|| loaded_preset.as_ref().and_then(|p| p.quality))
-        .unwrap_or(75);
+        .unwrap_or(65);
     let bitrate_kbps = args
         .bitrate_kbps
         .or_else(|| loaded_preset.as_ref().and_then(|p| p.bitrate_kbps))
@@ -289,6 +304,18 @@ async fn run_share(args: ShareArgs) -> Result<()> {
             Some(name) => CliCodec::parse_name(name)?,
             None => CliCodec::Jpeg,
         },
+    };
+    let tls = if args.tls {
+        true
+    } else if let Some(preset_tls) = loaded_preset.as_ref().and_then(|p| p.tls) {
+        preset_tls
+    } else if codec.is_h264() {
+        eprintln!(
+            "[beamsen] Auto-enabling HTTPS (--tls) so phone browsers allow H.264 WebCodecs."
+        );
+        true
+    } else {
+        false
     };
 
     let has_cli_sources = args.portal
@@ -339,6 +366,7 @@ async fn run_share(args: ShareArgs) -> Result<()> {
             bitrate_kbps: Some(bitrate_kbps),
             codec: Some(codec.as_name().to_string()),
             port: Some(port),
+            tls: Some(tls),
             sources: specs.iter().map(PresetSource::from_source_spec).collect(),
         };
         preset::save_preset(&save_path, save_name, preset_cfg)?;
@@ -347,7 +375,7 @@ async fn run_share(args: ShareArgs) -> Result<()> {
 
     let (hub, capture_handle, specs) = capture::start_session(specs, fps).await?;
 
-    let (tx, _rx) = broadcast::channel::<Arc<Vec<u8>>>(8);
+    let (tx, _rx) = broadcast::channel::<Bytes>(8);
     let last_key_packet = Arc::new(RwLock::new(None));
     let force_keyframe = Arc::new(AtomicBool::new(false));
     let wake_pipeline = Arc::new(Notify::new());
@@ -387,7 +415,9 @@ async fn run_share(args: ShareArgs) -> Result<()> {
 
     let server_res = server::run_server(
         port,
+        tls,
         tx,
+        hub.clone(),
         last_key_packet,
         force_keyframe,
         wake_pipeline,
@@ -481,8 +511,8 @@ async fn run_pipeline(
     layout: LayoutMode,
     config: EncodeConfig,
     hub: Arc<FrameHub>,
-    tx: broadcast::Sender<Arc<Vec<u8>>>,
-    last_key_packet: Arc<RwLock<Option<Arc<Vec<u8>>>>>,
+    tx: broadcast::Sender<Bytes>,
+    last_key_packet: Arc<RwLock<Option<Bytes>>>,
     force_keyframe: Arc<AtomicBool>,
     wake_pipeline: Arc<Notify>,
 ) -> Result<()> {
@@ -509,7 +539,7 @@ async fn run_pipeline(
             encoder.request_keyframe();
         }
 
-        let packet_opt = tokio::task::block_in_place(|| -> Result<Option<Vec<u8>>> {
+        let packet_opt = tokio::task::block_in_place(|| -> Result<Option<Bytes>> {
             let Some(composed) =
                 compositor.compose(&cached_frames, &specs, config.max_width)?
             else {
@@ -520,11 +550,10 @@ async fn run_pipeline(
 
         if let Some(packet) = packet_opt {
             let kind = packet.first().copied().unwrap_or(0);
-            let shared = Arc::new(packet);
             if kind == PACKET_JPEG || kind == 0x01 {
-                *last_key_packet.write().await = Some(Arc::clone(&shared));
+                *last_key_packet.write().await = Some(packet.clone());
             }
-            let _ = tx.send(shared);
+            let _ = tx.send(packet);
         }
     }
 

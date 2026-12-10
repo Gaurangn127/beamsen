@@ -1,6 +1,7 @@
-//! Frame downscaling, idle-frame skipping, and video encoding (JPEG baseline + optional OpenH264).
+//! Frame downscaling, idle-frame skipping, and video encoding (JPEG baseline + H.264).
 
 use anyhow::{Context, Result};
+use axum::body::Bytes;
 use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
@@ -10,9 +11,9 @@ use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use crate::capture::RawFrame;
 
 /// Packet type flags at byte 0 of each WebSocket frame.
-#[cfg(feature = "h264")]
+#[cfg(any(target_os = "windows", feature = "h264"))]
 pub const PACKET_H264_KEY: u8 = 0x01;
-#[cfg(feature = "h264")]
+#[cfg(any(target_os = "windows", feature = "h264"))]
 pub const PACKET_H264_DELTA: u8 = 0x02;
 pub const PACKET_JPEG: u8 = 0x10;
 
@@ -21,8 +22,8 @@ pub const PACKET_JPEG: u8 = 0x10;
 pub enum CodecKind {
     /// Pure-Rust JPEG frames (works on plain `http://` LAN URLs in all mobile browsers).
     Jpeg,
-    /// OpenH264 Annex-B frames (requires `--features h264` and a Secure Context such as `localhost` or HTTPS).
-    #[cfg(feature = "h264")]
+    /// H.264 Annex-B frames (Media Foundation hardware/software on Windows, or `--features h264` OpenH264; requires a Secure Context such as `localhost` or `--tls`).
+    #[cfg(any(target_os = "windows", feature = "h264"))]
     H264,
 }
 
@@ -46,55 +47,49 @@ pub struct FrameEncoder {
     scaled_buf: Vec<u8>,
     payload_buf: Vec<u8>,
     last_signature: Option<u64>,
-    #[cfg(feature = "h264")]
-    h264: Option<openh264::encoder::Encoder>,
+    #[cfg(target_os = "windows")]
+    mf_h264: Option<crate::encode_mf::MfH264Encoder>,
+    #[cfg(all(not(target_os = "windows"), feature = "h264"))]
+    openh264: Option<openh264::encoder::Encoder>,
+    #[cfg(any(target_os = "windows", feature = "h264"))]
+    pending_keyframe: bool,
 }
 
 impl FrameEncoder {
     pub fn new(config: EncodeConfig) -> Result<Self> {
-        #[cfg(feature = "h264")]
-        let h264 = if config.codec == CodecKind::H264 {
-            use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, UsageType, VuiConfig};
-            let enc_cfg = EncoderConfig::new()
-                .usage_type(UsageType::ScreenContentRealTime)
-                .bitrate(BitRate::from_bps(config.bitrate_bps))
-                .max_frame_rate(FrameRate::from_hz(config.fps as f32))
-                .skip_frames(false)
-                .vui(VuiConfig::srgb());
-            let api = openh264::OpenH264API::from_source();
-            Some(
-                Encoder::with_api_config(api, enc_cfg)
-                    .map_err(|e| anyhow::anyhow!("Failed to initialize OpenH264 encoder: {e}"))?,
-            )
-        } else {
-            None
-        };
-
         Ok(Self {
             config,
             resizer: Resizer::new(),
             resize_opts: ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                .resize_alg(ResizeAlg::Convolution(FilterType::Box))
                 .use_alpha(false),
             scaled_buf: Vec::new(),
             payload_buf: Vec::with_capacity(128 * 1024),
             last_signature: None,
-            #[cfg(feature = "h264")]
-            h264,
+            #[cfg(target_os = "windows")]
+            mf_h264: None,
+            #[cfg(all(not(target_os = "windows"), feature = "h264"))]
+            openh264: None,
+            #[cfg(any(target_os = "windows", feature = "h264"))]
+            pending_keyframe: true,
         })
     }
 
     /// Force an IDR keyframe on the next H.264 encode (e.g. when a new viewer joins).
     pub fn request_keyframe(&mut self) {
-        #[cfg(feature = "h264")]
-        if let Some(enc) = self.h264.as_mut() {
+        #[cfg(any(target_os = "windows", feature = "h264"))]
+        {
+            self.pending_keyframe = true;
+        }
+        #[cfg(all(not(target_os = "windows"), feature = "h264"))]
+        if let Some(enc) = self.openh264.as_mut() {
             enc.force_intra_frame();
         }
     }
 
     /// Scale and encode if the frame content changed (or `force` is true).
     /// Returns `Ok(None)` when the frame is identical to the previously encoded frame.
-    pub fn encode_if_changed(&mut self, frame: &RawFrame, force: bool) -> Result<Option<Vec<u8>>> {
+    pub fn encode_if_changed(&mut self, frame: &RawFrame, force: bool) -> Result<Option<Bytes>> {
         let (out_w, out_h, bgra_slice) = prepare_bgra(
             frame,
             self.config.max_width,
@@ -120,27 +115,45 @@ impl FrameEncoder {
                     .context("JPEG encode failed")?;
                 PACKET_JPEG
             }
-            #[cfg(feature = "h264")]
+            #[cfg(any(target_os = "windows", feature = "h264"))]
             CodecKind::H264 => {
-                use openh264::Timestamp;
-                use openh264::encoder::FrameType;
-                use openh264::formats::{BgraSliceU8, YUVBuffer};
-
-                let enc = self
-                    .h264
-                    .as_mut()
-                    .expect("H.264 encoder missing for H264 codec");
-                let bgra = BgraSliceU8::new(bgra_slice, (out_w as usize, out_h as usize));
-                let yuv = YUVBuffer::from_rgb_source(bgra);
-                let ts = Timestamp::from_millis(frame.timestamp_us / 1000);
-                let bitstream = enc
-                    .encode_at(&yuv, ts)
-                    .map_err(|e| anyhow::anyhow!("OpenH264 encode failed: {e}"))?;
-                bitstream.write_vec(&mut self.payload_buf);
-                match bitstream.frame_type() {
-                    FrameType::IDR | FrameType::I => PACKET_H264_KEY,
-                    _ => PACKET_H264_DELTA,
-                }
+                let force_kf = force || self.pending_keyframe;
+                self.pending_keyframe = false;
+                let res = {
+                    #[cfg(target_os = "windows")]
+                    {
+                        encode_h264_mf(
+                            &mut self.mf_h264,
+                            self.config,
+                            out_w,
+                            out_h,
+                            bgra_slice,
+                            force_kf,
+                            &mut self.payload_buf,
+                        )?
+                    }
+                    #[cfg(all(not(target_os = "windows"), feature = "h264"))]
+                    {
+                        encode_h264_openh264(
+                            &mut self.openh264,
+                            self.config,
+                            out_w,
+                            out_h,
+                            bgra_slice,
+                            frame.timestamp_us,
+                            force_kf,
+                            &mut self.payload_buf,
+                        )?
+                    }
+                };
+                let Some(kind) = res else {
+                    // Warmup frame buffered inside encoder; keep signature cleared if forced.
+                    if force_kf {
+                        self.pending_keyframe = true;
+                    }
+                    return Ok(None);
+                };
+                kind
             }
         };
 
@@ -149,8 +162,96 @@ impl FrameEncoder {
         self.payload_buf[5..9].copy_from_slice(&out_h.to_le_bytes());
         self.payload_buf[9..17].copy_from_slice(&frame.timestamp_us.to_le_bytes());
 
-        Ok(Some(self.payload_buf.clone()))
+        Ok(Some(Bytes::copy_from_slice(&self.payload_buf)))
     }
+}
+
+#[cfg(target_os = "windows")]
+fn encode_h264_mf(
+    mf_h264: &mut Option<crate::encode_mf::MfH264Encoder>,
+    config: EncodeConfig,
+    out_w: u32,
+    out_h: u32,
+    bgra_slice: &[u8],
+    force_kf: bool,
+    payload_buf: &mut Vec<u8>,
+) -> Result<Option<u8>> {
+    let needs_init = match mf_h264 {
+        Some(enc) => enc.dimensions() != (out_w, out_h),
+        None => true,
+    };
+    if needs_init {
+        let enc = crate::encode_mf::MfH264Encoder::new(out_w, out_h, config.fps, config.bitrate_bps)?;
+        println!(
+            "[beamsen] H.264 encoder ready: {} ({}x{} @ {} fps)",
+            enc.backend_name(),
+            out_w,
+            out_h,
+            config.fps
+        );
+        *mf_h264 = Some(enc);
+    }
+
+    let enc = mf_h264.as_mut().expect("MF H.264 encoder initialized");
+    match enc.encode_bgra(bgra_slice, force_kf)? {
+        Some((bytes, is_key)) => {
+            payload_buf.extend_from_slice(&bytes);
+            Ok(Some(if is_key {
+                PACKET_H264_KEY
+            } else {
+                PACKET_H264_DELTA
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), feature = "h264"))]
+#[allow(clippy::too_many_arguments)]
+fn encode_h264_openh264(
+    openh264_enc: &mut Option<openh264::encoder::Encoder>,
+    config: EncodeConfig,
+    out_w: u32,
+    out_h: u32,
+    bgra_slice: &[u8],
+    timestamp_us: u64,
+    force_kf: bool,
+    payload_buf: &mut Vec<u8>,
+) -> Result<Option<u8>> {
+    use openh264::Timestamp;
+    use openh264::encoder::{
+        BitRate, Encoder, EncoderConfig, FrameRate, FrameType, UsageType, VuiConfig,
+    };
+    use openh264::formats::{BgraSliceU8, YUVBuffer};
+
+    if openh264_enc.is_none() {
+        let enc_cfg = EncoderConfig::new()
+            .usage_type(UsageType::ScreenContentRealTime)
+            .bitrate(BitRate::from_bps(config.bitrate_bps))
+            .max_frame_rate(FrameRate::from_hz(config.fps as f32))
+            .skip_frames(false)
+            .vui(VuiConfig::srgb());
+        let api = openh264::OpenH264API::from_source();
+        let enc = Encoder::with_api_config(api, enc_cfg)
+            .map_err(|e| anyhow::anyhow!("Failed to initialize OpenH264 encoder: {e}"))?;
+        *openh264_enc = Some(enc);
+    }
+
+    let enc = openh264_enc.as_mut().expect("OpenH264 encoder initialized");
+    if force_kf {
+        enc.force_intra_frame();
+    }
+    let bgra = BgraSliceU8::new(bgra_slice, (out_w as usize, out_h as usize));
+    let yuv = YUVBuffer::from_rgb_source(bgra);
+    let ts = Timestamp::from_millis(timestamp_us / 1000);
+    let bitstream = enc
+        .encode_at(&yuv, ts)
+        .map_err(|e| anyhow::anyhow!("OpenH264 encode failed: {e}"))?;
+    bitstream.write_vec(payload_buf);
+    Ok(Some(match bitstream.frame_type() {
+        FrameType::IDR | FrameType::I => PACKET_H264_KEY,
+        _ => PACKET_H264_DELTA,
+    }))
 }
 
 fn prepare_bgra<'a>(
@@ -181,18 +282,12 @@ fn prepare_bgra<'a>(
     Ok((target_w, target_h, scaled_buf))
 }
 
-/// Fast 64-bit hash over dimensions and pixel words to skip encoding identical frames.
+/// Fast strided 64-bit hash (every 64 bytes) to detect static frames in microseconds.
 fn frame_signature(width: u32, height: u32, bgra: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325 ^ (u64::from(width) << 32) ^ u64::from(height);
-    let chunks = bgra.chunks_exact(8);
-    let rem = chunks.remainder();
-    for chunk in chunks {
+    for chunk in bgra.chunks_exact(8).step_by(8) {
         let word = u64::from_ne_bytes(chunk.try_into().unwrap());
         hash ^= word;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    for &b in rem {
-        hash ^= u64::from(b);
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash

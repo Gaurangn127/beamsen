@@ -153,8 +153,8 @@ struct StreamStateData {
     min_interval: Duration,
     start: Instant,
     last_sent: Option<Instant>,
+    sent_initial: bool,
     format: Option<VideoInfoRaw>,
-    tight_buf: Vec<u8>,
 }
 
 fn run_pipewire_loop(
@@ -199,11 +199,11 @@ fn run_pipewire_loop(
 
         let user_data = StreamStateData {
             sink: hub.sink(idx),
-            min_interval,
+            min_interval: min_interval.mul_f64(0.85),
             start: Instant::now(),
             last_sent: None,
+            sent_initial: false,
             format: None,
-            tight_buf: Vec::new(),
         };
 
         let listener = stream
@@ -227,6 +227,9 @@ fn run_pipewire_loop(
                 let Some(mut buffer) = stream.dequeue_buffer() else {
                     return;
                 };
+                if data.sent_initial && !data.sink.has_viewers() {
+                    return;
+                }
                 let now = Instant::now();
                 if let Some(last) = data.last_sent
                     && now.duration_since(last) < data.min_interval
@@ -269,15 +272,18 @@ fn run_pipewire_loop(
                 }
 
                 let is_rgba = matches!(info.format(), VideoFormat::RGBA | VideoFormat::RGBx);
-                pack_to_bgra(src, width, height, stride, is_rgba, &mut data.tight_buf);
+                let mut bgra = data.sink.take_buffer();
+                pack_to_bgra(src, width, height, stride, is_rgba, &mut bgra);
 
                 data.sink.push(RawFrame {
                     width,
                     height,
                     timestamp_us: data.start.elapsed().as_micros() as u64,
-                    bgra: data.tight_buf.clone(),
+                    bgra,
+                    already_cropped: false,
                 });
                 data.last_sent = Some(now);
+                data.sent_initial = true;
             })
             .register()
             .context("Failed to register PipeWire stream listener")?;

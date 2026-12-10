@@ -194,6 +194,7 @@ pub struct Compositor {
     resizer: Resizer,
     tile_buf: Vec<u8>,
     canvas: RawFrame,
+    last_canvas_layout: (u32, u32, usize),
 }
 
 impl Compositor {
@@ -207,11 +208,13 @@ impl Compositor {
                 height: 0,
                 timestamp_us: 0,
                 bgra: Vec::new(),
+                already_cropped: false,
             },
+            last_canvas_layout: (0, 0, 0),
         }
     }
 
-    /// Produce either a zero-copy borrow (for 1 uncropped source) or a composed frame.
+    /// Produce either a zero-copy borrow (for 1 uncropped or pre-cropped source) or a composed frame.
     pub fn compose<'a>(
         &'a mut self,
         frames: &'a [Option<RawFrame>],
@@ -222,16 +225,14 @@ impl Compositor {
             return Ok(None);
         }
 
-        // Zero-copy fast path: single window/monitor with no crop.
-        if specs.len() == 1 && specs[0].crop.is_none() {
-            return Ok(frames[0].as_ref());
-        }
-
-        // Single cropped source: crop + clamp without upscaling smaller regions.
+        // Zero-copy fast path: single window/monitor uncropped, or already cropped on GPU.
         if specs.len() == 1 {
             let Some(frame) = frames[0].as_ref() else {
                 return Ok(None);
             };
+            if specs[0].crop.is_none() || frame.already_cropped {
+                return Ok(Some(frame));
+            }
             let crop = specs[0].crop.unwrap().resolve(frame.width, frame.height);
             let crop_w = (crop.2.round() as u32).max(2);
             let out_w = even_clamped(if max_width > 0 { crop_w.min(max_width) } else { crop_w });
@@ -250,7 +251,7 @@ impl Compositor {
                 .context("Invalid cropped destination dimensions")?;
 
             let opts = ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                .resize_alg(ResizeAlg::Convolution(FilterType::Box))
                 .use_alpha(false)
                 .crop(crop.0, crop.1, crop.2, crop.3);
             self.resizer
@@ -270,7 +271,7 @@ impl Compositor {
             return Ok(None);
         }
 
-        let canvas_w = even_clamped(if max_width > 0 { max_width } else { 1280 }).max(64);
+        let canvas_w = even_clamped(if max_width > 0 { max_width } else { 960 }).max(64);
         let (canvas_h, tiles) = self.plan_layout(&active, specs, canvas_w);
         let latest_ts = active.iter().map(|(_, f)| f.timestamp_us).max().unwrap_or(0);
 
@@ -278,9 +279,13 @@ impl Compositor {
         self.canvas.height = canvas_h;
         self.canvas.timestamp_us = latest_ts;
         let needed = (canvas_w * canvas_h * 4) as usize;
-        self.canvas.bgra.resize(needed, 0);
-        for px in self.canvas.bgra.chunks_exact_mut(4) {
-            px.copy_from_slice(&BG_PIXEL_BGRA);
+        let layout_key = (canvas_w, canvas_h, tiles.len());
+        if layout_key != self.last_canvas_layout || self.canvas.bgra.len() != needed {
+            self.canvas.bgra.resize(needed, 0);
+            for px in self.canvas.bgra.chunks_exact_mut(4) {
+                px.copy_from_slice(&BG_PIXEL_BGRA);
+            }
+            self.last_canvas_layout = layout_key;
         }
 
         for tile in tiles {
@@ -295,7 +300,7 @@ impl Compositor {
                     .context("Invalid tile destination dimensions")?;
 
             let mut opts = ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                .resize_alg(ResizeAlg::Convolution(FilterType::Box))
                 .use_alpha(false);
             if let Some((l, t, w, h)) = tile.crop {
                 opts = opts.crop(l, t, w, h);
@@ -419,6 +424,13 @@ impl Compositor {
 }
 
 fn resolve_crop(crop: Option<CropRect>, frame: &RawFrame) -> (Option<(f64, f64, f64, f64)>, f64, f64) {
+    if frame.already_cropped {
+        return (
+            None,
+            f64::from(frame.width.max(2)),
+            f64::from(frame.height.max(2)),
+        );
+    }
     match crop {
         Some(rect) => {
             let r = rect.resolve(frame.width, frame.height);
@@ -467,6 +479,7 @@ mod tests {
             height,
             timestamp_us: 100,
             bgra: buf,
+            already_cropped: false,
         }
     }
 

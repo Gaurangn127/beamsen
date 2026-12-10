@@ -1,4 +1,4 @@
-//! Cross-platform capture abstraction and multi-source latest-frame hub.
+//! Cross-platform capture abstraction, buffer pool, and multi-source latest-frame hub.
 
 use std::sync::{
     Arc, Mutex,
@@ -51,27 +51,35 @@ pub struct RawFrame {
     pub height: u32,
     pub timestamp_us: u64,
     pub bgra: Vec<u8>,
+    /// True when the OS capture backend already applied the source's crop on GPU.
+    pub already_cropped: bool,
 }
 
-/// Shared multi-source mailbox: each capture source overwrites only its own slot,
-/// bounding memory to at most one pending frame per source and waking the compositor on updates.
+/// Shared multi-source mailbox with a small reusable buffer pool and viewer counter.
 pub struct FrameHub {
     slots: Vec<Mutex<Option<RawFrame>>>,
+    pool: Mutex<Vec<Vec<u8>>>,
+    max_pool_size: usize,
     notify: Notify,
     total_sources: usize,
     closed_sources: AtomicUsize,
     force_closed: AtomicBool,
+    active_viewers: AtomicUsize,
 }
 
 impl FrameHub {
     pub fn new(total_sources: usize) -> Arc<Self> {
         let slots = (0..total_sources).map(|_| Mutex::new(None)).collect();
+        let max_pool_size = (total_sources * 2 + 2).max(4);
         Arc::new(Self {
             slots,
+            pool: Mutex::new(Vec::with_capacity(max_pool_size)),
+            max_pool_size,
             notify: Notify::new(),
             total_sources,
             closed_sources: AtomicUsize::new(0),
             force_closed: AtomicBool::new(false),
+            active_viewers: AtomicUsize::new(0),
         })
     }
 
@@ -81,6 +89,39 @@ impl FrameHub {
             index,
             closed: AtomicBool::new(false),
         }
+    }
+
+    pub fn viewer_guard(self: &Arc<Self>) -> ViewerGuard {
+        self.active_viewers.fetch_add(1, Ordering::SeqCst);
+        self.notify.notify_one();
+        ViewerGuard {
+            hub: Arc::clone(self),
+        }
+    }
+
+    pub fn has_viewers(&self) -> bool {
+        self.active_viewers.load(Ordering::Relaxed) > 0
+    }
+
+    pub fn recycle(&self, mut buf: Vec<u8>) {
+        if buf.capacity() == 0 {
+            return;
+        }
+        buf.clear();
+        if let Ok(mut pool) = self.pool.lock()
+            && pool.len() < self.max_pool_size
+        {
+            pool.push(buf);
+        }
+    }
+
+    pub fn take_buffer(&self) -> Vec<u8> {
+        if let Ok(mut pool) = self.pool.lock()
+            && let Some(buf) = pool.pop()
+        {
+            return buf;
+        }
+        Vec::new()
     }
 
     pub fn close_all(&self) {
@@ -104,7 +145,9 @@ impl FrameHub {
                 if let Ok(mut guard) = slot.lock()
                     && let Some(frame) = guard.take()
                 {
-                    cached[i] = Some(frame);
+                    if let Some(old) = cached[i].replace(frame) {
+                        self.recycle(old.bgra);
+                    }
                     got_any = true;
                 }
             }
@@ -119,6 +162,17 @@ impl FrameHub {
     }
 }
 
+/// RAII guard tracking an active WebSocket viewer on [`FrameHub`].
+pub struct ViewerGuard {
+    hub: Arc<FrameHub>,
+}
+
+impl Drop for ViewerGuard {
+    fn drop(&mut self) {
+        self.hub.active_viewers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Per-source handle for pushing frames into a [`FrameHub`].
 pub struct SourceSink {
     hub: Arc<FrameHub>,
@@ -127,11 +181,24 @@ pub struct SourceSink {
 }
 
 impl SourceSink {
+    pub fn has_viewers(&self) -> bool {
+        self.hub.has_viewers()
+    }
+
+    pub fn take_buffer(&self) -> Vec<u8> {
+        self.hub.take_buffer()
+    }
+
     pub fn push(&self, frame: RawFrame) {
-        if let Some(slot) = self.hub.slots.get(self.index)
+        let displaced = if let Some(slot) = self.hub.slots.get(self.index)
             && let Ok(mut guard) = slot.lock()
         {
-            *guard = Some(frame);
+            guard.replace(frame)
+        } else {
+            None
+        };
+        if let Some(old) = displaced {
+            self.hub.recycle(old.bgra);
         }
         self.hub.notify.notify_one();
     }
@@ -186,8 +253,7 @@ pub fn list_sources() -> Result<Vec<CaptureSourceInfo>> {
 }
 
 /// Start a capture session for the requested specs, returning the shared `FrameHub`,
-/// `CaptureHandle`, and the resolved `SourceSpec` list (which on Linux reflects the
-/// streams chosen in the desktop portal picker).
+/// `CaptureHandle`, and the resolved `SourceSpec` list.
 pub async fn start_session(
     specs: Vec<SourceSpec>,
     max_fps: u32,
@@ -198,7 +264,7 @@ pub async fn start_session(
         let mut handles = Vec::with_capacity(specs.len());
         for (i, spec) in specs.iter().enumerate() {
             let sink = hub.sink(i);
-            match windows::start_capture(spec.target.clone(), max_fps, sink) {
+            match windows::start_capture(spec.target.clone(), spec.crop, max_fps, sink) {
                 Ok(h) => handles.push(h),
                 Err(err) => {
                     for started in handles {

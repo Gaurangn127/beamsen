@@ -23,6 +23,9 @@ beamsen share --window "Discord" --crop 72%,0,28%,100%
 # Stack two windows vertically for a portrait phone screen
 beamsen share --window "Meet" --window "Discord" --layout stack
 
+# Smooth 60fps Hardware H.264 stream with automatic HTTPS (`--tls` auto-enabled)
+beamsen share --window "Chrome" --codec h264 --fps 60 --max-width 1280
+
 # Combine per-window crops in one command and save it as a preset
 beamsen share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0,28%,100%" --layout stack --save-preset meet-companion
 
@@ -68,4 +71,4 @@ sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-d
 cargo build --release
 ```
 
-*(Optional H.264 WebCodecs build: `cargo build --release --features h264` — requires a C/C++ compiler and serving over `localhost` or HTTPS for browser `VideoDecoder`.)*
+*(On Windows, `--codec h264` uses the OS Windows Media Foundation hardware/software H.264 encoder automatically with zero extra dependencies, and auto-enables `--tls` HTTPS so phone browsers can hardware-decode via WebCodecs `VideoDecoder`. On Linux, optional OpenH264 support is enabled with `cargo build --release --features h264 -- --codec h264`.)*
