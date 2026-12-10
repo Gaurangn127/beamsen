@@ -23,11 +23,25 @@ beamsen share --window "Discord" --crop 72%,0,28%,100%
 # Stack two windows vertically for a portrait phone screen
 beamsen share --window "Meet" --window "Discord" --layout stack
 
-# Combine per-window crops in one command
-beamsen share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0,28%,100%" --layout stack
+# Combine per-window crops in one command and save it as a preset
+beamsen share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0,28%,100%" --layout stack --save-preset meet-companion
+
+# Next time, launch in one command:
+beamsen share --preset meet-companion
 ```
 
 Scan the QR code printed in your terminal from your phone on the same Wi-Fi (or open the printed `http://<LAN-IP>:8080` URL).
+
+### Managing Presets
+
+```powershell
+beamsen preset init            # Create a starter presets.toml with examples
+beamsen preset list            # List saved presets
+beamsen preset path            # Show active config file location
+beamsen preset delete <name>   # Delete a saved preset
+```
+
+By default, `beamsen` checks `./beamsen.toml` in the current directory and falls back to `%APPDATA%\beamsen\presets.toml` (Windows) or `~/.config/beamsen/presets.toml` (Linux). You can also pass `--config <path>` to any command.
 
 ## Quick Start (Linux — Wayland & X11)
 

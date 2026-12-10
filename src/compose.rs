@@ -1,5 +1,6 @@
 //! Per-source cropping and lightweight 2D SIMD multi-window compositor.
 
+use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
@@ -8,6 +9,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::capture::{CaptureTarget, RawFrame};
 
@@ -15,7 +17,8 @@ const TILE_GAP: u32 = 4;
 const BG_PIXEL_BGRA: [u8; 4] = [0x10, 0x0d, 0x0b, 0xff];
 
 /// Arrangement for multiple captured sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LayoutMode {
     /// Stack sources vertically (ideal for portrait phone screens).
     Stack,
@@ -64,6 +67,21 @@ impl FromStr for CropValue {
     }
 }
 
+impl fmt::Display for CropValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pixels(px) => write!(f, "{px}"),
+            Self::Percent(pct) => {
+                if (pct.fract()).abs() < f64::EPSILON {
+                    write!(f, "{}%", *pct as i64)
+                } else {
+                    write!(f, "{pct}%")
+                }
+            }
+        }
+    }
+}
+
 /// Rectangular crop region (`x,y,w,h` in pixels or `%`).
 #[derive(Debug, Clone, Copy)]
 pub struct CropRect {
@@ -71,6 +89,12 @@ pub struct CropRect {
     pub y: CropValue,
     pub w: CropValue,
     pub h: CropValue,
+}
+
+impl fmt::Display for CropRect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{},{},{},{}", self.x, self.y, self.w, self.h)
+    }
 }
 
 impl CropRect {

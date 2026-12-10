@@ -19,7 +19,9 @@ jpeg-encoder = { version = "0.7", features = ["simd"] }
 local-ip-address = "0.6"
 openh264 = { version = "0.9", optional = true }
 qrcode = { version = "0.15", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+toml = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-capture = "2.0"

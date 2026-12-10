@@ -48,7 +48,7 @@ Target footprint during active streaming of a 720p/1080p window at 15–30 fps:
 - [x] Support capturing **multiple sources** simultaneously (e.g., Meet video grid + Discord chat).
 - [x] Add a lightweight 2D SIMD compositor (`fast_image_resize`) for **stacked** (portrait phone) and **side-by-side / grid** (landscape) layouts.
 - [x] Skip encoding completely when frames are unchanged (fast pixel/dirty-region check) and skip work when 0 viewers are connected.
-- [ ] Optional TOML preset config (`--preset meet-companion`) for one-command launch.
+- [x] Optional TOML preset config (`--preset meet-companion`, `--save-preset`, `beamsen preset`) for one-command launch.
 
 ### Milestone 3 — Linux Support (Wayland + X11) & CI
 - [x] Implement Linux capture backend (`src/capture/linux.rs`) using `ashpd` (`xdg-desktop-portal`) + `pipewire`.
