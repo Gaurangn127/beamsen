@@ -1,6 +1,5 @@
 //! Windows Graphics Capture backend powered by `windows-capture`.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -14,7 +13,7 @@ use windows_capture::settings::{
 };
 use windows_capture::window::Window;
 
-use super::{CaptureSourceInfo, CaptureTarget, LatestFrameSlot, RawFrame, SourceKind};
+use super::{CaptureSourceInfo, CaptureTarget, RawFrame, SourceKind, SourceSink};
 
 pub struct WindowsCaptureHandle {
     control: CaptureControl<CaptureHandler, anyhow::Error>,
@@ -29,12 +28,12 @@ impl WindowsCaptureHandle {
 }
 
 struct HandlerFlags {
-    slot: Arc<LatestFrameSlot>,
+    sink: SourceSink,
     min_interval: Duration,
 }
 
 struct CaptureHandler {
-    slot: Arc<LatestFrameSlot>,
+    sink: SourceSink,
     min_interval: Duration,
     start: Instant,
     last_sent: Option<Instant>,
@@ -47,7 +46,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
-            slot: ctx.flags.slot,
+            sink: ctx.flags.sink,
             min_interval: ctx.flags.min_interval,
             start: Instant::now(),
             last_sent: None,
@@ -76,7 +75,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         let buffer = frame.buffer().context("Failed to map captured frame")?;
         let bgra_slice = buffer.as_nopadding_buffer(&mut self.scratch);
 
-        self.slot.push(RawFrame {
+        self.sink.push(RawFrame {
             width,
             height,
             timestamp_us: self.start.elapsed().as_micros() as u64,
@@ -87,7 +86,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
     }
 
     fn on_closed(&mut self) -> Result<()> {
-        self.slot.close();
+        self.sink.close();
         Ok(())
     }
 }
@@ -145,15 +144,17 @@ pub fn list_sources() -> Result<Vec<CaptureSourceInfo>> {
 pub fn start_capture(
     target: CaptureTarget,
     max_fps: u32,
-    slot: Arc<LatestFrameSlot>,
+    sink: SourceSink,
 ) -> Result<WindowsCaptureHandle> {
     let min_interval = Duration::from_secs_f64(1.0 / f64::from(max_fps.max(1)));
-    let flags = HandlerFlags { slot, min_interval };
+    let flags = HandlerFlags { sink, min_interval };
 
     match target {
         CaptureTarget::MonitorIndex(idx) => {
             let monitor = Monitor::from_index(idx)
                 .with_context(|| format!("Monitor #{idx} not found"))?;
+            let name = monitor.name().unwrap_or_else(|_| format!("Display #{idx}"));
+            println!("Capturing monitor #{idx}: {name}");
             let settings = Settings::new(
                 monitor,
                 CursorCaptureSettings::Default,
@@ -174,19 +175,76 @@ pub fn start_capture(
                 .into_iter()
                 .nth(idx.saturating_sub(1))
                 .ok_or_else(|| anyhow!("Window index #{idx} not found (run `beamsen list`)"))?;
-            println!("Capturing window: {title}");
+            warn_if_minimized(&window, &title);
+            println!("Capturing window #{idx}: {title}");
             start_window_capture(window, min_interval, flags)
         }
         CaptureTarget::WindowTitle(needle) => {
-            let needle_lower = needle.to_lowercase();
             let windows = named_windows()?;
-            let (window, title, _) = windows
-                .into_iter()
-                .find(|(_, title, _)| title.to_lowercase().contains(&needle_lower))
-                .ok_or_else(|| anyhow!("No visible window title matches '{needle}'"))?;
+            let (window, title, _) = find_matching_window(windows, &needle)
+                .ok_or_else(|| anyhow!("No visible window title or process matches '{needle}'"))?;
+            warn_if_minimized(&window, &title);
             println!("Capturing window: {title}");
             start_window_capture(window, min_interval, flags)
         }
+        CaptureTarget::Portal => {
+            anyhow::bail!(
+                "`--portal` is only used on Linux. On Windows, pass `--window`, `--window-index`, `--monitor`, or `--source`."
+            )
+        }
+    }
+}
+
+fn find_matching_window(
+    windows: Vec<(Window, String, String)>,
+    needle: &str,
+) -> Option<(Window, String, String)> {
+    let needle_lower = needle.to_lowercase();
+    let self_pid = std::process::id();
+
+    let candidates: Vec<_> = windows
+        .into_iter()
+        .filter(|(w, title, proc_name)| {
+            w.process_id().ok() != Some(self_pid) && !is_beamsen_cli_console(title, proc_name)
+        })
+        .collect();
+
+    if let Some(found) = candidates
+        .iter()
+        .position(|(_, title, _)| title.to_lowercase().contains(&needle_lower))
+    {
+        return Some(candidates.into_iter().nth(found).unwrap());
+    }
+
+    candidates
+        .into_iter()
+        .find(|(_, _, proc_name)| proc_name.to_lowercase().contains(&needle_lower))
+}
+
+fn is_beamsen_cli_console(title: &str, process: &str) -> bool {
+    let proc_lower = process.to_lowercase();
+    let is_terminal = matches!(
+        proc_lower.as_str(),
+        "cmd.exe" | "conhost.exe" | "windowsterminal.exe" | "powershell.exe" | "pwsh.exe" | "unknown"
+    );
+    if !is_terminal {
+        return false;
+    }
+    let title_lower = title.to_lowercase();
+    title_lower.contains("beamsen")
+        && (title_lower.contains(" share ")
+            || title_lower.contains("--window")
+            || title_lower.contains("--source"))
+}
+
+fn warn_if_minimized(window: &Window, title: &str) {
+    if let Ok(rect) = window.rect()
+        && rect.left <= -32000
+        && rect.top <= -32000
+    {
+        eprintln!(
+            "Warning: '{title}' is minimized. Restore it (it can stay behind other windows) so Windows can capture frames."
+        );
     }
 }
 
@@ -208,4 +266,25 @@ fn start_window_capture(
     let control = CaptureHandler::start_free_threaded(settings)
         .map_err(|e| anyhow!("Failed to start window capture: {e}"))?;
     Ok(WindowsCaptureHandle { control })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_beamsen_cli_console;
+
+    #[test]
+    fn skips_console_running_beamsen_command() {
+        assert!(is_beamsen_cli_console(
+            "Administrator: Command Prompt - .\\target\\release\\beamsen.exe share --window \"Chrome\" --window \"Discord\" --layout stack",
+            "unknown"
+        ));
+        assert!(!is_beamsen_cli_console(
+            "beamsen - Antigravity IDE - README.md",
+            "Antigravity IDE.exe"
+        ));
+        assert!(!is_beamsen_cli_console(
+            "#general-chat | Team TEJAS - Discord",
+            "Discord.exe"
+        ));
+    }
 }

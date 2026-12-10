@@ -1,4 +1,4 @@
-//! Frame downscaling and video encoding (JPEG baseline + optional OpenH264).
+//! Frame downscaling, idle-frame skipping, and video encoding (JPEG baseline + optional OpenH264).
 
 use anyhow::{Context, Result};
 use fast_image_resize::{
@@ -45,6 +45,7 @@ pub struct FrameEncoder {
     resize_opts: ResizeOptions,
     scaled_buf: Vec<u8>,
     payload_buf: Vec<u8>,
+    last_signature: Option<u64>,
     #[cfg(feature = "h264")]
     h264: Option<openh264::encoder::Encoder>,
 }
@@ -73,9 +74,11 @@ impl FrameEncoder {
             config,
             resizer: Resizer::new(),
             resize_opts: ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)),
+                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                .use_alpha(false),
             scaled_buf: Vec::new(),
             payload_buf: Vec::with_capacity(128 * 1024),
+            last_signature: None,
             #[cfg(feature = "h264")]
             h264,
         })
@@ -89,11 +92,9 @@ impl FrameEncoder {
         }
     }
 
-    /// Scale (if wider than `max_width`) and encode into a framed binary WebSocket packet.
-    ///
-    /// Wire layout:
-    /// `[kind: u8][width: u32 LE][height: u32 LE][timestamp_us: u64 LE][encoded_bytes...]`
-    pub fn encode_packet(&mut self, frame: &RawFrame) -> Result<Vec<u8>> {
+    /// Scale and encode if the frame content changed (or `force` is true).
+    /// Returns `Ok(None)` when the frame is identical to the previously encoded frame.
+    pub fn encode_if_changed(&mut self, frame: &RawFrame, force: bool) -> Result<Option<Vec<u8>>> {
         let (out_w, out_h, bgra_slice) = prepare_bgra(
             frame,
             self.config.max_width,
@@ -101,6 +102,12 @@ impl FrameEncoder {
             &self.resize_opts,
             &mut self.scaled_buf,
         )?;
+
+        let sig = frame_signature(out_w, out_h, bgra_slice);
+        if !force && self.last_signature == Some(sig) {
+            return Ok(None);
+        }
+        self.last_signature = Some(sig);
 
         self.payload_buf.clear();
         self.payload_buf.resize(17, 0);
@@ -142,7 +149,7 @@ impl FrameEncoder {
         self.payload_buf[5..9].copy_from_slice(&out_h.to_le_bytes());
         self.payload_buf[9..17].copy_from_slice(&frame.timestamp_us.to_le_bytes());
 
-        Ok(self.payload_buf.clone())
+        Ok(Some(self.payload_buf.clone()))
     }
 }
 
@@ -172,6 +179,23 @@ fn prepare_bgra<'a>(
         .context("SIMD frame resize failed")?;
 
     Ok((target_w, target_h, scaled_buf))
+}
+
+/// Fast 64-bit hash over dimensions and pixel words to skip encoding identical frames.
+fn frame_signature(width: u32, height: u32, bgra: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325 ^ (u64::from(width) << 32) ^ u64::from(height);
+    let chunks = bgra.chunks_exact(8);
+    let rem = chunks.remainder();
+    for chunk in chunks {
+        let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+        hash ^= word;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    for &b in rem {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 /// Compute target dimensions clamped to `max_width` and aligned to even numbers (for YUV420).

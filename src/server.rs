@@ -17,24 +17,33 @@ use axum::{
     routing::get,
 };
 use qrcode::{QrCode, render::unicode};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, RwLock, broadcast};
 
 const VIEWER_HTML: &str = include_str!("viewer.html");
 
 #[derive(Clone)]
 struct AppState {
     tx: broadcast::Sender<Arc<Vec<u8>>>,
+    last_key_packet: Arc<RwLock<Option<Arc<Vec<u8>>>>>,
     force_keyframe: Arc<AtomicBool>,
+    wake_pipeline: Arc<Notify>,
 }
 
 /// Start the HTTP + WebSocket server and print the LAN URL + QR code.
 pub async fn run_server(
     port: u16,
     tx: broadcast::Sender<Arc<Vec<u8>>>,
+    last_key_packet: Arc<RwLock<Option<Arc<Vec<u8>>>>>,
     force_keyframe: Arc<AtomicBool>,
+    wake_pipeline: Arc<Notify>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let state = AppState { tx, force_keyframe };
+    let state = AppState {
+        tx,
+        last_key_packet,
+        force_keyframe,
+        wake_pipeline,
+    };
     let app = Router::new()
         .route("/", get(index_handler))
         .route("/ws", get(ws_handler))
@@ -75,8 +84,23 @@ async fn ws_handler(
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
-    state.force_keyframe.store(true, Ordering::SeqCst);
     let mut rx = state.tx.subscribe();
+
+    // Send the most recent cached frame/keyframe immediately so static windows show up right away.
+    let cached = { state.last_key_packet.read().await.clone() };
+    if let Some(packet) = cached {
+        if socket
+            .send(Message::Binary((*packet).clone().into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    } else {
+        state.force_keyframe.store(true, Ordering::SeqCst);
+        state.wake_pipeline.notify_one();
+    }
+
     let mut await_keyframe = false;
 
     loop {
@@ -84,7 +108,6 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
             Ok(mut packet) => {
                 let is_jpeg = packet.first().copied() == Some(0x10);
                 if is_jpeg {
-                    // For independent JPEG frames, jump straight to the freshest frame.
                     while let Ok(newer) = rx.try_recv() {
                         packet = newer;
                     }

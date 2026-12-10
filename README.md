@@ -1,2 +1,57 @@
 # beamsen
-Beam a stream to other devices
+
+Beam a screen, an application window, or a composite of multiple windows live to your phone or another device over LAN—with low RAM, tiny binary size (~2 MB), and minimal CPU/GPU overhead.
+
+Built in Rust for **Windows** and **Linux**.
+
+## Why
+
+When sharing your screen in Google Meet or Discord on a single monitor, your meeting chat, participant cameras, and preview get hidden behind the app you're presenting. **beamsen** lets you cast the Meet/Discord window (or cropped chat + video grid tiles) to your phone over Wi-Fi in seconds—no mobile app install required.
+
+## Quick Start (Windows)
+
+```powershell
+# List available monitors and windows
+beamsen list
+
+# Beam a single window
+beamsen share --window "Discord"
+
+# Beam only the chat pane (crop in % or pixels: x,y,w,h)
+beamsen share --window "Discord" --crop 72%,0,28%,100%
+
+# Stack two windows vertically for a portrait phone screen
+beamsen share --window "Meet" --window "Discord" --layout stack
+
+# Combine per-window crops in one command
+beamsen share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0,28%,100%" --layout stack
+```
+
+Scan the QR code printed in your terminal from your phone on the same Wi-Fi (or open the printed `http://<LAN-IP>:8080` URL).
+
+## Quick Start (Linux — Wayland & X11)
+
+On Linux, **beamsen** uses `xdg-desktop-portal` + PipeWire so it works on GNOME, KDE, Hyprland, Sway, and portal-enabled X11 desktops:
+
+```bash
+# Opens the native desktop picker (select one or more windows/monitors)
+beamsen share
+
+# With portrait stacking & cropping
+beamsen share --portal --layout stack --crop 0,0,100%,100% --crop 72%,0,28%,100%
+```
+
+## Building from Source
+
+### Windows
+```powershell
+cargo build --release
+```
+
+### Linux (Ubuntu / Debian)
+```bash
+sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-dev
+cargo build --release
+```
+
+*(Optional H.264 WebCodecs build: `cargo build --release --features h264` — requires a C/C++ compiler and serving over `localhost` or HTTPS for browser `VideoDecoder`.)*

@@ -7,7 +7,7 @@ license = "GPL-3.0-only"
 
 [features]
 default = []
-# Enable OpenH264 software H.264 encoding (requires a C/C++ compiler toolchain, e.g. MSVC cl.exe, and HTTPS/localhost for browser WebCodecs).
+# Enable OpenH264 software H.264 encoding (requires a C/C++ compiler toolchain and HTTPS/localhost for browser WebCodecs).
 h264 = ["dep:openh264"]
 
 [dependencies]
@@ -23,6 +23,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync",
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-capture = "2.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
+pipewire = "0.8"
 
 [profile.release]
 lto = "thin"
