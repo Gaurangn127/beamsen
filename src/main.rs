@@ -5,24 +5,22 @@ mod compose;
 mod encode;
 #[cfg(target_os = "windows")]
 mod encode_mf;
+mod gui;
 mod preset;
 mod server;
+mod session;
 
 use std::path::PathBuf;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use axum::body::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use tokio::sync::{Notify, RwLock, broadcast};
 
-use crate::capture::{CaptureTarget, FrameHub, RawFrame, SourceKind};
-use crate::compose::{Compositor, CropRect, LayoutMode, SourceSpec, parse_source_spec};
-use crate::encode::{CodecKind, EncodeConfig, FrameEncoder, PACKET_JPEG};
+use crate::capture::{CaptureTarget, SourceKind};
+use crate::compose::{CropRect, LayoutMode, SourceSpec, parse_source_spec};
+use crate::encode::{CodecKind, EncodeConfig};
 use crate::preset::{PresetConfig, PresetSource};
+use crate::session::{RunningSession, StreamConfig};
 
 #[derive(Parser)]
 #[command(
@@ -32,11 +30,13 @@ use crate::preset::{PresetConfig, PresetSource};
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Launch the desktop GUI (also the default when running with no arguments).
+    Gui,
     /// List capturable monitors and application windows.
     List,
     /// Start streaming one or more monitors/windows over HTTP/WebSocket.
@@ -195,12 +195,16 @@ impl From<CliCodec> for CodecKind {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
+    let rt = Arc::new(tokio::runtime::Runtime::new()?);
 
     match cli.command {
-        Command::List => {
+        None | Some(Command::Gui) => {
+            detach_if_standalone_console();
+            gui::run_gui(rt)?;
+        }
+        Some(Command::List) => {
             let sources = capture::list_sources()?;
             println!("Monitors:");
             for s in sources.iter().filter(|s| s.kind == SourceKind::Monitor) {
@@ -216,11 +220,24 @@ async fn main() -> Result<()> {
             println!("  beamsen share --window \"Meet\" --window \"Discord\" --layout stack");
             println!("  beamsen share --preset meet-companion");
         }
-        Command::Preset { action } => handle_preset_command(action)?,
-        Command::Share(args) => run_share(args).await?,
+        Some(Command::Preset { action }) => handle_preset_command(action)?,
+        Some(Command::Share(args)) => rt.block_on(run_share(args))?,
     }
 
     Ok(())
+}
+
+/// If launched by double-clicking in Explorer (a brand-new console with only our own PID),
+/// close the transient console window so only the GUI stays visible.
+fn detach_if_standalone_console() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        let mut pids = [0u32; 2];
+        if GetConsoleProcessList(&mut pids) == 1 {
+            let _ = FreeConsole();
+        }
+    }
 }
 
 fn handle_preset_command(action: PresetCommand) -> Result<()> {
@@ -373,13 +390,6 @@ async fn run_share(args: ShareArgs) -> Result<()> {
         println!("Saved preset '{save_name}' to {}", save_path.display());
     }
 
-    let (hub, capture_handle, specs) = capture::start_session(specs, fps).await?;
-
-    let (tx, _rx) = broadcast::channel::<Bytes>(8);
-    let last_key_packet = Arc::new(RwLock::new(None));
-    let force_keyframe = Arc::new(AtomicBool::new(false));
-    let wake_pipeline = Arc::new(Notify::new());
-
     let enc_config = EncodeConfig {
         codec: codec.into(),
         max_width,
@@ -388,46 +398,17 @@ async fn run_share(args: ShareArgs) -> Result<()> {
         bitrate_bps: bitrate_kbps * 1000,
     };
 
-    let enc_tx = tx.clone();
-    let enc_hub = hub.clone();
-    let enc_last = last_key_packet.clone();
-    let enc_force_kf = force_keyframe.clone();
-    let enc_wake = wake_pipeline.clone();
-    let encode_task = tokio::spawn(async move {
-        run_pipeline(
-            specs,
-            layout,
-            enc_config,
-            enc_hub,
-            enc_tx,
-            enc_last,
-            enc_force_kf,
-            enc_wake,
-        )
-        .await
-    });
-
-    let shutdown_hub = hub.clone();
-    let shutdown = async move {
-        let _ = tokio::signal::ctrl_c().await;
-        shutdown_hub.close_all();
-    };
-
-    let server_res = server::run_server(
+    let session = RunningSession::start(StreamConfig {
+        specs,
+        layout,
+        encode: enc_config,
         port,
         tls,
-        tx,
-        hub.clone(),
-        last_key_packet,
-        force_keyframe,
-        wake_pipeline,
-        shutdown,
-    )
-    .await;
-    hub.close_all();
-    let _ = capture_handle.stop();
-    let _ = encode_task.await;
-    server_res
+        print_banner: true,
+    })
+    .await?;
+
+    session.wait_with_ctrl_c().await
 }
 
 fn build_source_specs(
@@ -503,59 +484,4 @@ fn build_source_specs(
     }
 
     Ok(specs)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_pipeline(
-    specs: Vec<SourceSpec>,
-    layout: LayoutMode,
-    config: EncodeConfig,
-    hub: Arc<FrameHub>,
-    tx: broadcast::Sender<Bytes>,
-    last_key_packet: Arc<RwLock<Option<Bytes>>>,
-    force_keyframe: Arc<AtomicBool>,
-    wake_pipeline: Arc<Notify>,
-) -> Result<()> {
-    let mut cached_frames: Vec<Option<RawFrame>> = vec![None; specs.len()];
-    let mut compositor = Compositor::new(layout);
-    let mut encoder = FrameEncoder::new(config)?;
-
-    loop {
-        let should_continue = tokio::select! {
-            ok = hub.recv_updates(&mut cached_frames) => ok,
-            () = wake_pipeline.notified() => !hub.is_closed(),
-        };
-        if !should_continue {
-            break;
-        }
-
-        // Still drain/cache incoming frames, but skip compositing & encoding when nobody is watching.
-        if tx.receiver_count() == 0 {
-            continue;
-        }
-
-        let force = force_keyframe.swap(false, Ordering::SeqCst);
-        if force {
-            encoder.request_keyframe();
-        }
-
-        let packet_opt = tokio::task::block_in_place(|| -> Result<Option<Bytes>> {
-            let Some(composed) =
-                compositor.compose(&cached_frames, &specs, config.max_width)?
-            else {
-                return Ok(None);
-            };
-            encoder.encode_if_changed(composed, force)
-        })?;
-
-        if let Some(packet) = packet_opt {
-            let kind = packet.first().copied().unwrap_or(0);
-            if kind == PACKET_JPEG || kind == 0x01 {
-                *last_key_packet.write().await = Some(packet.clone());
-            }
-            let _ = tx.send(packet);
-        }
-    }
-
-    Ok(())
 }

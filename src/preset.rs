@@ -93,6 +93,11 @@ impl PresetSource {
     pub fn from_source_spec(spec: &SourceSpec) -> Self {
         let crop = spec.crop.map(|c| c.to_string());
         match &spec.target {
+            CaptureTarget::WindowHandle(hwnd) => Self {
+                window: Some(format!("hwnd:{}", *hwnd)),
+                crop,
+                ..Default::default()
+            },
             CaptureTarget::WindowTitle(title) => Self {
                 window: Some(title.clone()),
                 crop,
@@ -189,6 +194,16 @@ pub fn default_user_config_path() -> Result<PathBuf> {
         }
     }
     Ok(PathBuf::from(LOCAL_CONFIG_NAME))
+}
+
+/// Directory storing the persistent local TLS Root CA (`ca-cert.pem` / `ca-key.pem`).
+pub fn tls_ca_dir() -> Result<PathBuf> {
+    let base = default_user_config_path()?;
+    Ok(base
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join("tls"))
+        .unwrap_or_else(|| PathBuf::from("tls")))
 }
 
 pub fn load_file(path: &Path) -> Result<PresetFile> {

@@ -29,11 +29,15 @@ pub struct CaptureSourceInfo {
     pub kind: SourceKind,
     pub title: String,
     pub detail: String,
+    /// Stable OS handle for the window (Windows `HWND` cast to `isize`), if available.
+    pub native_id: Option<isize>,
 }
 
 /// Target to capture.
 #[derive(Debug, Clone)]
 pub enum CaptureTarget {
+    /// Exact OS window handle (`HWND` on Windows) — immune to Z-order changes.
+    WindowHandle(isize),
     /// Window matched by 1-based index from `list_sources` (among windows).
     WindowIndex(usize),
     /// First visible window whose title/process matches this substring (case-insensitive).
@@ -101,6 +105,10 @@ impl FrameHub {
 
     pub fn has_viewers(&self) -> bool {
         self.active_viewers.load(Ordering::Relaxed) > 0
+    }
+
+    pub fn viewer_count(&self) -> usize {
+        self.active_viewers.load(Ordering::Relaxed)
     }
 
     pub fn recycle(&self, mut buf: Vec<u8>) {

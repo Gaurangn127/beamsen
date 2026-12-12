@@ -15,6 +15,7 @@ anyhow = "1.0"
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 clap = { version = "4.6", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "x11", "wayland"] }
 fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 local-ip-address = "0.6"
@@ -31,6 +32,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_UI_WindowsAndMessaging",

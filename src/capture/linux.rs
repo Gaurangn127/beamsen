@@ -71,7 +71,14 @@ pub async fn start_session(
         SourceType::Monitor.into()
     } else if specs
         .iter()
-        .all(|s| matches!(s.target, CaptureTarget::WindowIndex(_) | CaptureTarget::WindowTitle(_)))
+        .all(|s| {
+            matches!(
+                s.target,
+                CaptureTarget::WindowIndex(_)
+                    | CaptureTarget::WindowTitle(_)
+                    | CaptureTarget::WindowHandle(_)
+            )
+        })
     {
         SourceType::Window.into()
     } else {

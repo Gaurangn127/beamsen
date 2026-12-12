@@ -24,7 +24,7 @@ use axum_server::{
     accept::NoDelayAcceptor,
     tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
-use qrcode::{QrCode, render::unicode};
+use qrcode::{Color, QrCode, render::unicode};
 use tokio::sync::{Notify, RwLock, broadcast};
 
 use crate::capture::FrameHub;
@@ -40,11 +40,48 @@ struct AppState {
     wake_pipeline: Arc<Notify>,
 }
 
-/// Start the HTTP or auto-HTTPS + WebSocket server and print the LAN URL + QR code.
+/// Resolve the local LAN IP and the local / LAN stream URLs.
+pub fn stream_urls(port: u16, tls: bool) -> (IpAddr, String, String) {
+    let lan_ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let scheme = if tls { "https" } else { "http" };
+    (
+        lan_ip,
+        format!("{scheme}://127.0.0.1:{port}"),
+        format!("{scheme}://{lan_ip}:{port}"),
+    )
+}
+
+/// Render a QR code into tightly packed RGBA pixels (with a 2-module white quiet zone) for GUI display.
+pub fn build_qr_rgba(url: &str) -> Result<(usize, Vec<u8>)> {
+    let code = QrCode::new(url.as_bytes())
+        .map_err(|err| anyhow::anyhow!("Failed to encode QR code: {err:?}"))?;
+    let modules = code.width();
+    let colors = code.to_colors();
+    let border = 2usize;
+    let size = modules + border * 2;
+    let mut rgba = vec![255u8; size * size * 4];
+
+    for y in 0..modules {
+        for x in 0..modules {
+            if colors[y * modules + x] == Color::Dark {
+                let px_idx = ((y + border) * size + (x + border)) * 4;
+                rgba[px_idx] = 11;
+                rgba[px_idx + 1] = 13;
+                rgba[px_idx + 2] = 16;
+                rgba[px_idx + 3] = 255;
+            }
+        }
+    }
+
+    Ok((size, rgba))
+}
+
+/// Start the HTTP or auto-HTTPS + WebSocket server.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_server(
     port: u16,
     tls: bool,
+    print_banner_stdout: bool,
     tx: broadcast::Sender<Bytes>,
     hub: Arc<FrameHub>,
     last_key_packet: Arc<RwLock<Option<Bytes>>>,
@@ -65,9 +102,8 @@ pub async fn run_server(
         .with_state(state);
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let lan_ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let (lan_ip, _local_url, url) = stream_urls(port, tls);
     let scheme = if tls { "https" } else { "http" };
-    let url = format!("{scheme}://{lan_ip}:{port}");
 
     if tls {
         let std_listener = std::net::TcpListener::bind(bind_addr)
@@ -77,7 +113,9 @@ pub async fn run_server(
             .await
             .context("Failed to initialize Rustls server config")?;
 
-        print_banner(scheme, lan_ip, port, &url, true);
+        if print_banner_stdout {
+            print_banner(scheme, lan_ip, port, &url, true);
+        }
 
         let handle: Handle<SocketAddr> = Handle::new();
         let shutdown_handle = handle.clone();
@@ -102,7 +140,9 @@ pub async fn run_server(
                 let _ = tcp_stream.set_nodelay(true);
             });
 
-        print_banner(scheme, lan_ip, port, &url, false);
+        if print_banner_stdout {
+            print_banner(scheme, lan_ip, port, &url, false);
+        }
 
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown)

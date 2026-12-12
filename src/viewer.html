@@ -66,6 +66,7 @@
     <div class="hud" id="hud">
       <div class="pill" id="status">Connecting...</div>
       <div class="actions">
+        <button id="shotBtn" type="button">Screenshot</button>
         <button id="fitBtn" type="button">Fit</button>
         <button id="fsBtn" type="button">Fullscreen</button>
       </div>
@@ -74,9 +75,10 @@
 
   <script>
     const canvas = document.getElementById('screen');
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
     const statusEl = document.getElementById('status');
     const hudEl = document.getElementById('hud');
+    const shotBtn = document.getElementById('shotBtn');
     const fitBtn = document.getElementById('fitBtn');
     const fsBtn = document.getElementById('fsBtn');
 
@@ -88,6 +90,42 @@
     }
     document.getElementById('stage').addEventListener('click', flashHud);
     flashHud();
+
+    let shotResetTimer = null;
+    function flashShotLabel(label) {
+      shotBtn.textContent = label;
+      clearTimeout(shotResetTimer);
+      shotResetTimer = setTimeout(() => {
+        shotBtn.textContent = 'Screenshot';
+      }, 1200);
+    }
+
+    shotBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      flashHud();
+      if (!lastDims || canvas.width === 0 || canvas.height === 0) {
+        flashShotLabel('No frame');
+        return;
+      }
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          flashShotLabel('Failed');
+          return;
+        }
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `beamsen-${stamp}.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        flashShotLabel('Saved!');
+      }, 'image/png');
+    });
 
     fitBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -146,6 +184,28 @@
     }
 
     let currentCodec = '';
+    let pendingH264Frame = null;
+    let h264RafScheduled = false;
+
+    function queueH264Frame(frame) {
+      if (pendingH264Frame) {
+        pendingH264Frame.close();
+      }
+      pendingH264Frame = frame;
+      if (!h264RafScheduled) {
+        h264RafScheduled = true;
+        requestAnimationFrame(() => {
+          h264RafScheduled = false;
+          const f = pendingH264Frame;
+          pendingH264Frame = null;
+          if (!f) return;
+          ensureCanvasSize(f.displayWidth, f.displayHeight);
+          ctx.drawImage(f, 0, 0);
+          f.close();
+          framesThisSec++;
+        });
+      }
+    }
 
     function ensureH264Decoder(codecStr) {
       if (decoder && decoder.state === 'configured' && currentCodec === codecStr) return true;
@@ -158,13 +218,14 @@
       }
       decoder = new VideoDecoder({
         output(frame) {
-          ensureCanvasSize(frame.displayWidth, frame.displayHeight);
-          ctx.drawImage(frame, 0, 0);
-          frame.close();
-          framesThisSec++;
+          queueH264Frame(frame);
         },
         error(err) {
           console.error('VideoDecoder error:', err);
+          if (pendingH264Frame) {
+            pendingH264Frame.close();
+            pendingH264Frame = null;
+          }
           decoderReady = false;
           currentCodec = '';
         },
@@ -244,6 +305,10 @@
 
       ws.onclose = () => {
         statusEl.textContent = 'Disconnected — retrying...';
+        if (pendingH264Frame) {
+          pendingH264Frame.close();
+          pendingH264Frame = null;
+        }
         decoderReady = false;
         setTimeout(connect, 1000);
       };

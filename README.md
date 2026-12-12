@@ -1,6 +1,6 @@
 # beamsen
 
-Beam a screen, an application window, or a composite of multiple windows live to your phone or another device over LAN—with low RAM, tiny binary size (~2 MB), and minimal CPU/GPU overhead.
+Beam a screen, an application window, or a composite of multiple windows live to your phone or another device over LAN—with low RAM, single standalone binary (~8 MB including desktop GUI), and minimal CPU/GPU overhead.
 
 Built in Rust for **Windows** and **Linux**.
 
@@ -10,7 +10,12 @@ When sharing your screen in Google Meet or Discord on a single monitor, your mee
 
 ## Quick Start (Windows)
 
+Double-click `beamsen.exe` (or run `beamsen gui`) to open the **desktop GUI** — pick windows/monitors, choose crop presets, toggle JPEG or Hardware H.264, load/save presets, and scan the QR code right inside the window. Or use the CLI directly:
+
 ```powershell
+# Launch desktop GUI
+beamsen
+
 # List available monitors and windows
 beamsen list
 

@@ -133,15 +133,24 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
 }
 
 fn named_windows() -> Result<Vec<(Window, String, String)>> {
+    let self_pid = std::process::id();
     let mut results = Vec::new();
     for window in Window::enumerate().context("Failed to enumerate windows")? {
+        if window.process_id().ok() == Some(self_pid) {
+            continue;
+        }
         let title = window.title().unwrap_or_default();
         if title.trim().is_empty() {
             continue;
         }
         let process = window.process_name().unwrap_or_else(|_| "unknown".into());
+        if is_beamsen_cli_console(&title, &process) {
+            continue;
+        }
         results.push((window, title, process));
     }
+    // Sort deterministically by HWND instead of OS Z-order so Alt-Tab/focus changes never shift indices.
+    results.sort_by_key(|(w, _, _)| w.as_raw_hwnd() as usize);
     Ok(results)
 }
 
@@ -163,6 +172,7 @@ pub fn list_sources() -> Result<Vec<CaptureSourceInfo>> {
             kind: SourceKind::Monitor,
             title: name,
             detail: dims,
+            native_id: None,
         });
     }
 
@@ -176,6 +186,7 @@ pub fn list_sources() -> Result<Vec<CaptureSourceInfo>> {
             kind: SourceKind::Window,
             title,
             detail: dims,
+            native_id: Some(window.as_raw_hwnd() as isize),
         });
     }
 
@@ -215,6 +226,22 @@ pub fn start_capture(
             let control = CaptureHandler::start_free_threaded(settings)
                 .map_err(|e| anyhow!("Failed to start monitor capture: {e}"))?;
             Ok(WindowsCaptureHandle { control })
+        }
+        CaptureTarget::WindowHandle(hwnd) => {
+            let window = Window::enumerate()
+                .context("Failed to enumerate windows")?
+                .into_iter()
+                .find(|w| w.as_raw_hwnd() as isize == hwnd && w.is_valid())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Selected window is no longer open; click Refresh and select it again."
+                    )
+                })?;
+            let title = window.title().unwrap_or_else(|_| format!("HWND 0x{:X}", hwnd as usize));
+            warn_if_minimized(&window, &title);
+            warn_if_cloaked(&window, &title);
+            println!("Capturing window (HWND 0x{:X}): {title}", hwnd as usize);
+            start_window_capture(window, os_interval, flags)
         }
         CaptureTarget::WindowIndex(idx) => {
             let windows = named_windows()?;
