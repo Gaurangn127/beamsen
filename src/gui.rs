@@ -344,8 +344,11 @@ struct BeamsenApp {
 
     session: Option<RunningSession>,
     qr_texture: Option<egui::TextureHandle>,
+    show_ca_qr: bool,
     status_note: Option<String>,
     error_msg: Option<String>,
+    #[cfg(target_os = "windows")]
+    occlusion_status: crate::occlusion::OcclusionStatus,
 }
 
 impl Drop for BeamsenApp {
@@ -375,8 +378,11 @@ impl BeamsenApp {
             save_preset_name: String::new(),
             session: None,
             qr_texture: None,
+            show_ca_qr: false,
             status_note: None,
             error_msg: None,
+            #[cfg(target_os = "windows")]
+            occlusion_status: crate::occlusion::OcclusionStatus::default(),
         };
         app.refresh_sources();
         app.refresh_presets();
@@ -384,6 +390,10 @@ impl BeamsenApp {
     }
 
     fn refresh_sources(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            self.occlusion_status = crate::occlusion::inspect_status();
+        }
         match capture::list_sources() {
             Ok(sources) => {
                 self.available_sources = sources;
@@ -495,23 +505,28 @@ impl BeamsenApp {
         let start_res = self.rt.block_on(RunningSession::start(config));
         match start_res {
             Ok(session) => {
-                match server::build_qr_rgba(&session.lan_url) {
-                    Ok((size, rgba)) => {
-                        let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba);
-                        self.qr_texture = Some(ctx.load_texture(
-                            "beamsen_qr",
-                            image,
-                            egui::TextureOptions::NEAREST,
-                        ));
-                    }
-                    Err(err) => {
-                        self.status_note = Some(format!("QR generation error: {err}"));
-                    }
-                }
+                self.show_ca_qr = false;
+                self.load_qr_for_url(ctx, &session.lan_url);
                 self.session = Some(session);
             }
             Err(err) => {
                 self.error_msg = Some(format!("Failed to start stream: {err:#}"));
+            }
+        }
+    }
+
+    fn load_qr_for_url(&mut self, ctx: &egui::Context, url: &str) {
+        match server::build_qr_rgba(url) {
+            Ok((size, rgba)) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba);
+                self.qr_texture = Some(ctx.load_texture(
+                    "beamsen_qr",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            Err(err) => {
+                self.status_note = Some(format!("QR generation error: {err}"));
             }
         }
     }
@@ -523,6 +538,7 @@ impl BeamsenApp {
             self.error_msg = Some(format!("Stream ended with error: {err:#}"));
         }
         self.qr_texture = None;
+        self.show_ca_qr = false;
     }
 
     fn load_selected_preset(&mut self) {
@@ -706,6 +722,108 @@ impl BeamsenApp {
                         title_resp.on_hover_text(format!("{}\n{}", src.title, src.detail));
                     });
                 });
+            });
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    fn draw_occlusion_settings_card(&mut self, ui: &mut egui::Ui) {
+        let st = self.occlusion_status.clone();
+        let ready = st.is_fully_configured();
+        let browsers_ok = st.chrome_policy_active && st.edge_policy_active;
+
+        card_frame(ready).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Prevent Browser / Discord Background Pause")
+                        .size(14.0)
+                        .strong(),
+                );
+                if browsers_ok {
+                    tag_pill(ui, "CHROME/EDGE OK", live_tag_colors());
+                } else {
+                    tag_pill(ui, "BROWSER NEEDS SETUP", crop_tag_colors());
+                }
+                if st.discord_exe.is_some() {
+                    let badge = format!(
+                        "DISCORD {}/{}",
+                        st.discord_shortcuts_patched, st.discord_shortcuts_total
+                    );
+                    let colors = if st.discord_shortcuts_total > 0
+                        && st.discord_shortcuts_patched == st.discord_shortcuts_total
+                    {
+                        live_tag_colors()
+                    } else {
+                        crop_tag_colors()
+                    };
+                    tag_pill(ui, &badge, colors);
+                }
+            });
+
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new(
+                    "Sets HKCU Chrome/Edge policy (no admin) and adds anti-occlusion flags to Discord shortcuts so streams don't pause behind fullscreen windows.",
+                )
+                .weak()
+                .size(11.5),
+            );
+            ui.add_space(6.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Prevent Browser/Discord Background Pause")
+                    .clicked()
+                {
+                    match crate::occlusion::prevent_background_pause(false) {
+                        Ok(msg) => {
+                            self.occlusion_status = crate::occlusion::inspect_status();
+                            self.error_msg = None;
+                            self.status_note = Some(format!(
+                                "{msg} Restart open Chrome/Edge/Discord windows if already running."
+                            ));
+                        }
+                        Err(err) => {
+                            self.error_msg = Some(format!("Setup failed: {err:#}"));
+                        }
+                    }
+                }
+
+                if st.discord_exe.is_some()
+                    && ui
+                        .button("Apply & Relaunch Discord")
+                        .on_hover_text("Closes Discord (drops any active call) and restarts it with anti-pause flags")
+                        .clicked()
+                {
+                    match crate::occlusion::prevent_background_pause(true) {
+                        Ok(msg) => {
+                            self.occlusion_status = crate::occlusion::inspect_status();
+                            self.error_msg = None;
+                            self.status_note = Some(msg);
+                        }
+                        Err(err) => {
+                            self.error_msg = Some(format!("Relaunch failed: {err:#}"));
+                        }
+                    }
+                }
+
+                if (st.chrome_policy_active || st.edge_policy_active)
+                    && ui.small_button("Revert Browser Policy").clicked()
+                {
+                    match crate::occlusion::revert_browser_policies() {
+                        Ok(()) => {
+                            self.occlusion_status = crate::occlusion::inspect_status();
+                            self.error_msg = None;
+                            self.status_note = Some(
+                                "Removed Chrome/Edge HKCU background occlusion policy.".into(),
+                            );
+                        }
+                        Err(err) => {
+                            self.error_msg = Some(format!("Failed to revert policy: {err:#}"));
+                        }
+                    }
+                }
             });
         });
     }
@@ -1062,9 +1180,12 @@ impl eframe::App for BeamsenApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .id_salt("central_settings_scroll")
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
 
-            card_frame(false).show(ui, |ui| {
+                    card_frame(false).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Video & Layout").size(14.5).strong());
                 ui.add_space(6.0);
@@ -1154,6 +1275,12 @@ impl eframe::App for BeamsenApp {
                 });
             });
 
+            #[cfg(target_os = "windows")]
+            if !is_live {
+                ui.add_space(8.0);
+                self.draw_occlusion_settings_card(ui);
+            }
+
             ui.add_space(10.0);
             if is_live {
                 if ui
@@ -1199,11 +1326,21 @@ impl eframe::App for BeamsenApp {
                 ui.colored_label(Color32::from_rgb(147, 197, 253), note);
             }
 
-            if let Some(session) = &self.session {
+            let live_info = self
+                .session
+                .as_ref()
+                .map(|s| (s.viewer_count(), s.lan_url.clone(), s.local_url.clone(), s.tls));
+
+            if let Some((viewers, lan_url, local_url, tls)) = live_info {
+                let active_qr_url = if tls && self.show_ca_qr {
+                    format!("{lan_url}/trust")
+                } else {
+                    lan_url.clone()
+                };
+
                 ui.add_space(10.0);
                 card_frame(true).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let viewers = session.viewer_count();
 
                     ui.horizontal(|ui| {
                         tag_pill(ui, "LIVE", live_tag_colors());
@@ -1217,8 +1354,8 @@ impl eframe::App for BeamsenApp {
                             neutral_tag_colors(),
                         );
                         tag_pill(ui, &format!("{} FPS", self.fps), neutral_tag_colors());
-                        if session.tls {
-                            tag_pill(ui, "TLS / HTTPS", tls_tag_colors());
+                        if tls {
+                            tag_pill(ui, "LOCAL CA HTTPS", tls_tag_colors());
                         }
                     });
                     ui.add_space(10.0);
@@ -1238,33 +1375,56 @@ impl eframe::App for BeamsenApp {
                         }
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Scan on your phone (same Wi-Fi)").strong());
+                            ui.label(
+                                RichText::new(if tls && self.show_ca_qr {
+                                    "Scan to install Root CA on phone (/trust)"
+                                } else {
+                                    "Scan on your phone (same Wi-Fi)"
+                                })
+                                .strong(),
+                            );
                             ui.add_space(4.0);
-                            ui.monospace(&session.lan_url);
+                            ui.monospace(&active_qr_url);
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if ui.button("Copy LAN URL").clicked() {
-                                    ui.ctx().copy_text(session.lan_url.clone());
-                                    self.status_note = Some("Copied LAN URL to clipboard.".into());
+                                if ui.button("Copy URL").clicked() {
+                                    ui.ctx().copy_text(active_qr_url.clone());
+                                    self.status_note = Some("Copied URL to clipboard.".into());
                                 }
                                 if ui.button("Open Local").clicked() {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&session.local_url));
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&local_url));
+                                }
+                                if tls {
+                                    let ca_btn_label = if self.show_ca_qr {
+                                        "Stream QR"
+                                    } else {
+                                        "Phone CA Setup QR"
+                                    };
+                                    if ui.button(ca_btn_label).clicked() {
+                                        self.show_ca_qr = !self.show_ca_qr;
+                                        let next_url = if self.show_ca_qr {
+                                            format!("{lan_url}/trust")
+                                        } else {
+                                            lan_url.clone()
+                                        };
+                                        self.load_qr_for_url(ui.ctx(), &next_url);
+                                    }
                                 }
                             });
-                            if session.tls {
+                            if tls {
                                 ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new(
-                                        "Self-signed HTTPS: tap Advanced -> Proceed once on your phone.",
-                                    )
-                                    .weak()
-                                    .size(11.5),
-                                );
+                                let hint = if self.show_ca_qr {
+                                    "Download beamsen-ca.crt -> trust it once in Phone Settings -> then switch back to Stream QR."
+                                } else {
+                                    "First time on this phone? Tap 'Phone CA Setup QR' to install & trust the Local CA once (removes HTTPS warnings)."
+                                };
+                                ui.label(RichText::new(hint).weak().size(11.5));
                             }
                         });
                     });
                 });
             }
+                });
         });
     }
 }

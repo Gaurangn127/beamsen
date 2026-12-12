@@ -18,7 +18,7 @@ use pw::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::pod::serialize::PodSerializer;
 use pw::spa::pod::{Pod, Value};
-use pw::stream::{Stream, StreamFlags, StreamState};
+use pw::stream::{StreamBox, StreamFlags, StreamState};
 use tokio::sync::oneshot;
 
 use super::{CaptureSourceInfo, CaptureTarget, FrameHub, RawFrame, SourceSink};
@@ -173,9 +173,10 @@ fn run_pipewire_loop(
 ) -> Result<()> {
     pw::init();
 
-    let mainloop = pw::main_loop::MainLoop::new(None).context("Failed to create PipeWire MainLoop")?;
-    let context =
-        pw::context::Context::new(&mainloop).context("Failed to create PipeWire Context")?;
+    let mainloop =
+        pw::main_loop::MainLoopRc::new(None).context("Failed to create PipeWire MainLoop")?;
+    let context = pw::context::ContextBox::new(mainloop.loop_(), None)
+        .context("Failed to create PipeWire Context")?;
     let core = context
         .connect_fd(fd, None)
         .context("Failed to connect to portal PipeWire fd")?;
@@ -193,7 +194,7 @@ fn run_pipewire_loop(
     let mut _listeners = Vec::with_capacity(node_ids.len());
 
     for (idx, &node_id) in node_ids.iter().enumerate() {
-        let stream = Stream::new(
+        let stream = StreamBox::new(
             &core,
             &format!("beamsen-capture-{idx}"),
             pw::properties::properties! {

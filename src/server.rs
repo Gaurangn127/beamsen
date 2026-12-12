@@ -1,11 +1,13 @@
 //! Embedded HTTP/HTTPS + WebSocket streaming server with TCP_NODELAY and terminal QR code printer.
 
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -15,7 +17,8 @@ use axum::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    response::{Html, IntoResponse},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
     routing::get,
     serve::ListenerExt,
 };
@@ -25,11 +28,55 @@ use axum_server::{
     tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
 use qrcode::{Color, QrCode, render::unicode};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, date_time_ymd,
+};
 use tokio::sync::{Notify, RwLock, broadcast};
 
 use crate::capture::FrameHub;
 
 const VIEWER_HTML: &str = include_str!("viewer.html");
+const TRUST_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>beamsen — Trust Local HTTPS</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 24px 18px; background: #0d1117; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; line-height: 1.5; }
+    .card { max-width: 520px; margin: 0 auto; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    h2 { font-size: 15px; margin: 18px 0 6px; color: #93c5fd; }
+    p, li { font-size: 14px; color: #c9d1d9; }
+    ol { padding-left: 20px; margin: 6px 0; }
+    .btn { display: block; text-align: center; background: #238636; color: #fff; text-decoration: none; font-weight: 600; padding: 12px 16px; border-radius: 8px; margin: 14px 0; }
+    .btn.sec { background: #21262d; border: 1px solid #30363d; margin-top: 10px; }
+    code { background: #0d1117; padding: 2px 6px; border-radius: 4px; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Trust beamsen Local HTTPS</h1>
+    <p>Install your PC's persistent <code>beamsen Local CA</code> once on this phone so H.264 streams open without security warnings.</p>
+    <a class="btn" href="/ca.crt">1. Download beamsen-ca.crt</a>
+    <h2>Android (Chrome / Edge)</h2>
+    <ol>
+      <li>Tap <b>Download beamsen-ca.crt</b> above.</li>
+      <li>Open <b>Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate</b>.</li>
+      <li>Select <code>beamsen-ca.crt</code> (or from Downloads), then reopen the stream URL.</li>
+    </ol>
+    <h2>iPhone / iPad (Safari)</h2>
+    <ol>
+      <li>Tap <b>Download beamsen-ca.crt</b> and tap <b>Allow</b> to download the profile.</li>
+      <li>Open <b>Settings → Profile Downloaded → Install</b>.</li>
+      <li>Open <b>Settings → General → About → Certificate Trust Settings</b> and enable full trust for <b>beamsen Local CA</b>.</li>
+    </ol>
+    <a class="btn sec" href="/">Back to Live Stream</a>
+  </div>
+</body>
+</html>"#;
 
 #[derive(Clone)]
 struct AppState {
@@ -38,6 +85,7 @@ struct AppState {
     last_key_packet: Arc<RwLock<Option<Bytes>>>,
     force_keyframe: Arc<AtomicBool>,
     wake_pipeline: Arc<Notify>,
+    ca_cert_pem: Option<Arc<Vec<u8>>>,
 }
 
 /// Resolve the local LAN IP and the local / LAN stream URLs.
@@ -89,27 +137,26 @@ pub async fn run_server(
     wake_pipeline: Arc<Notify>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let state = AppState {
-        tx,
-        hub,
-        last_key_packet,
-        force_keyframe,
-        wake_pipeline,
-    };
-    let app = Router::new()
-        .route("/", get(index_handler))
-        .route("/ws", get(ws_handler))
-        .with_state(state);
-
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
     let (lan_ip, _local_url, url) = stream_urls(port, tls);
     let scheme = if tls { "https" } else { "http" };
+    let ca_dir = crate::preset::tls_ca_dir()?;
 
     if tls {
+        let bundle = generate_lan_tls_bundle(&ca_dir, lan_ip)?;
+        let state = AppState {
+            tx,
+            hub,
+            last_key_packet,
+            force_keyframe,
+            wake_pipeline,
+            ca_cert_pem: Some(Arc::new(bundle.ca_cert_pem)),
+        };
+        let app = build_router(state);
+
         let std_listener = std::net::TcpListener::bind(bind_addr)
             .with_context(|| format!("Failed to bind HTTPS server on {bind_addr}"))?;
-        let (cert_pem, key_pem) = generate_self_signed_pem(lan_ip)?;
-        let tls_config = RustlsConfig::from_pem(cert_pem, key_pem)
+        let tls_config = RustlsConfig::from_pem(bundle.fullchain_pem, bundle.key_pem)
             .await
             .context("Failed to initialize Rustls server config")?;
 
@@ -133,6 +180,17 @@ pub async fn run_server(
             .await
             .context("HTTPS server error")?;
     } else {
+        let ca_cert = ensure_local_ca(&ca_dir).ok().map(|(cert, _)| Arc::new(cert));
+        let state = AppState {
+            tx,
+            hub,
+            last_key_packet,
+            force_keyframe,
+            wake_pipeline,
+            ca_cert_pem: ca_cert,
+        };
+        let app = build_router(state);
+
         let listener = tokio::net::TcpListener::bind(bind_addr)
             .await
             .with_context(|| format!("Failed to bind HTTP server on {bind_addr}"))?
@@ -153,7 +211,83 @@ pub async fn run_server(
     Ok(())
 }
 
-fn generate_self_signed_pem(lan_ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>)> {
+fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(index_handler))
+        .route("/ws", get(ws_handler))
+        .route("/ca.crt", get(ca_cert_handler))
+        .route("/trust", get(trust_page_handler))
+        .with_state(state)
+}
+
+struct TlsBundle {
+    fullchain_pem: Vec<u8>,
+    key_pem: Vec<u8>,
+    ca_cert_pem: Vec<u8>,
+}
+
+fn ca_params(not_before_days: i64, not_after_days: i64) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "beamsen Local CA");
+    params
+        .distinguished_name
+        .push(DnType::OrganizationName, "beamsen");
+    let (y0, m0, d0) = unix_days_to_ymd(not_before_days);
+    let (y1, m1, d1) = unix_days_to_ymd(not_after_days);
+    params.not_before = date_time_ymd(y0, m0, d0);
+    params.not_after = date_time_ymd(y1, m1, d1);
+    params
+}
+
+fn ensure_local_ca(ca_dir: &Path) -> Result<(Vec<u8>, KeyPair)> {
+    let cert_path = ca_dir.join("ca-cert.pem");
+    let key_path = ca_dir.join("ca-key.pem");
+
+    if cert_path.exists()
+        && key_path.exists()
+        && let (Ok(cert_pem), Ok(key_pem)) =
+            (fs::read_to_string(&cert_path), fs::read_to_string(&key_path))
+        && cert_pem.contains("BEGIN CERTIFICATE")
+        && let Ok(key_pair) = KeyPair::from_pem(&key_pem)
+    {
+        return Ok((cert_pem.into_bytes(), key_pair));
+    }
+
+    fs::create_dir_all(ca_dir)
+        .with_context(|| format!("Failed to create CA directory {}", ca_dir.display()))?;
+
+    let now_days = current_unix_days();
+    let ca_key = KeyPair::generate().context("Failed to generate local CA key pair")?;
+    let ca_cert = ca_params(now_days - 1, now_days + 3650)
+        .self_signed(&ca_key)
+        .context("Failed to self-sign beamsen Local CA")?;
+    let cert_pem = ca_cert.pem();
+    let key_pem = ca_key.serialize_pem();
+
+    fs::write(&cert_path, &cert_pem)
+        .with_context(|| format!("Failed to write {}", cert_path.display()))?;
+    fs::write(&key_path, &key_pem)
+        .with_context(|| format!("Failed to write {}", key_path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+    }
+
+    Ok((cert_pem.into_bytes(), ca_key))
+}
+
+fn generate_lan_tls_bundle(ca_dir: &Path, lan_ip: IpAddr) -> Result<TlsBundle> {
+    let (ca_cert_pem, ca_key) = ensure_local_ca(ca_dir)?;
+    let now_days = current_unix_days();
+    let issuer = Issuer::new(ca_params(now_days - 1, now_days + 3650), ca_key);
+
     let mut sans = vec![
         lan_ip.to_string(),
         "localhost".to_string(),
@@ -161,12 +295,63 @@ fn generate_self_signed_pem(lan_ip: IpAddr) -> Result<(Vec<u8>, Vec<u8>)> {
     ];
     sans.sort();
     sans.dedup();
-    let certified = rcgen::generate_simple_self_signed(sans)
-        .context("Failed to generate self-signed TLS certificate")?;
-    Ok((
-        certified.cert.pem().into_bytes(),
-        certified.signing_key.serialize_pem().into_bytes(),
-    ))
+
+    let leaf_key = KeyPair::generate().context("Failed to generate server key pair")?;
+    let mut leaf_params =
+        CertificateParams::new(sans).context("Failed to configure server SANs")?;
+    leaf_params.is_ca = IsCa::ExplicitNoCa;
+    leaf_params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf_params.use_authority_key_identifier_extension = true;
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, lan_ip.to_string());
+    // Keep server leaf cert lifetime <= 398 days to satisfy mobile browser limits.
+    let (y0, m0, d0) = unix_days_to_ymd(now_days - 1);
+    let (y1, m1, d1) = unix_days_to_ymd(now_days + 365);
+    leaf_params.not_before = date_time_ymd(y0, m0, d0);
+    leaf_params.not_after = date_time_ymd(y1, m1, d1);
+
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .context("Failed to sign LAN certificate with beamsen Local CA")?;
+
+    let mut fullchain_pem = leaf_cert.pem().into_bytes();
+    if !fullchain_pem.ends_with(b"\n") {
+        fullchain_pem.push(b'\n');
+    }
+    fullchain_pem.extend_from_slice(&ca_cert_pem);
+
+    Ok(TlsBundle {
+        fullchain_pem,
+        key_pem: leaf_key.serialize_pem().into_bytes(),
+        ca_cert_pem,
+    })
+}
+
+fn current_unix_days() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as i64)
+        .unwrap_or(20_000)
+}
+
+/// Convert Unix epoch days (1970-01-01 = 0) into Gregorian `(year, month, day)`.
+fn unix_days_to_ymd(days: i64) -> (i32, u8, u8) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
+    let year = (y + i64::from(m <= 2)) as i32;
+    (year, m, d)
 }
 
 fn print_banner(scheme: &str, lan_ip: IpAddr, port: u16, url: &str, tls: bool) {
@@ -175,7 +360,7 @@ fn print_banner(scheme: &str, lan_ip: IpAddr, port: u16, url: &str, tls: bool) {
     println!("  LAN:   {scheme}://{lan_ip}:{port}");
     if tls {
         println!(
-            "  TLS:   Self-signed HTTPS enabled (first visit on phone: tap Advanced -> Proceed)"
+            "  CA:    {scheme}://{lan_ip}:{port}/trust  (install Root CA once on phone to remove warnings)"
         );
     }
     println!("\nScan on your phone (same Wi-Fi):\n");
@@ -185,6 +370,27 @@ fn print_banner(scheme: &str, lan_ip: IpAddr, port: u16, url: &str, tls: bool) {
 
 async fn index_handler() -> impl IntoResponse {
     Html(VIEWER_HTML)
+}
+
+async fn trust_page_handler() -> impl IntoResponse {
+    Html(TRUST_HTML)
+}
+
+async fn ca_cert_handler(State(state): State<AppState>) -> Response {
+    match state.ca_cert_pem {
+        Some(pem) => (
+            [
+                (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"beamsen-ca.crt\"",
+                ),
+            ],
+            (*pem).clone(),
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "Local CA unavailable").into_response(),
+    }
 }
 
 async fn ws_handler(
@@ -263,13 +469,22 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn self_signed_tls_config_initializes() {
-        let (cert, key) = generate_self_signed_pem(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)))
-            .expect("generate self-signed cert");
-        assert!(cert.starts_with(b"-----BEGIN CERTIFICATE-----"));
-        assert!(key.starts_with(b"-----BEGIN PRIVATE KEY-----"));
-        let _cfg = RustlsConfig::from_pem(cert, key)
+    async fn persistent_local_ca_and_leaf_cert_initialize() {
+        let dir = std::env::temp_dir().join(format!("beamsen_ca_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50));
+        let first = generate_lan_tls_bundle(&dir, ip).expect("first bundle");
+        let second = generate_lan_tls_bundle(&dir, ip).expect("reused CA bundle");
+
+        assert!(first.ca_cert_pem.starts_with(b"-----BEGIN CERTIFICATE-----"));
+        assert_eq!(first.ca_cert_pem, second.ca_cert_pem, "CA should persist across calls");
+        assert!(first.fullchain_pem.starts_with(b"-----BEGIN CERTIFICATE-----"));
+        assert!(first.key_pem.starts_with(b"-----BEGIN PRIVATE KEY-----"));
+
+        let _cfg = RustlsConfig::from_pem(second.fullchain_pem, second.key_pem)
             .await
-            .expect("RustlsConfig::from_pem should accept rcgen output");
+            .expect("RustlsConfig::from_pem should accept CA-signed fullchain");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

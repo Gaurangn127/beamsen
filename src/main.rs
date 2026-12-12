@@ -6,6 +6,8 @@ mod encode;
 #[cfg(target_os = "windows")]
 mod encode_mf;
 mod gui;
+#[cfg(target_os = "windows")]
+mod occlusion;
 mod preset;
 mod server;
 mod session;
