@@ -40,17 +40,18 @@ const TRUST_HTML: &str = r#"<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>beamsen — Trust Local HTTPS</title>
+  <link rel="icon" href="/beamsen-small.svg" type="image/svg+xml" />
   <style>
     :root { color-scheme: dark; }
-    body { margin: 0; padding: 24px 18px; background: #0d1117; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; line-height: 1.5; }
-    .card { max-width: 520px; margin: 0 auto; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 20px; }
+    body { margin: 0; padding: 24px 18px; background: #111214; color: #F4F2EC; font-family: system-ui, -apple-system, sans-serif; line-height: 1.5; }
+    .card { max-width: 520px; margin: 0 auto; background: #1C1D20; border: 1px solid #414247; border-radius: 12px; padding: 20px; }
     h1 { font-size: 20px; margin: 0 0 8px; }
-    h2 { font-size: 15px; margin: 18px 0 6px; color: #93c5fd; }
-    p, li { font-size: 14px; color: #c9d1d9; }
+    h2 { font-size: 15px; margin: 18px 0 6px; color: #FF7833; }
+    p, li { font-size: 14px; color: #CECBC2; }
     ol { padding-left: 20px; margin: 6px 0; }
-    .btn { display: block; text-align: center; background: #238636; color: #fff; text-decoration: none; font-weight: 600; padding: 12px 16px; border-radius: 8px; margin: 14px 0; }
-    .btn.sec { background: #21262d; border: 1px solid #30363d; margin-top: 10px; }
-    code { background: #0d1117; padding: 2px 6px; border-radius: 4px; font-size: 12.5px; }
+    .btn { display: block; text-align: center; background: #FF4F00; color: #1C1D20; font-weight: 600; text-decoration: none; font-weight: 600; padding: 12px 16px; border-radius: 8px; margin: 14px 0; }
+    .btn.sec { background: #2B2D32; color: #F4F2EC; border: 1px solid #414247; margin-top: 10px; }
+    code { background: #111214; padding: 2px 6px; border-radius: 4px; font-size: 12.5px; }
   </style>
 </head>
 <body>
@@ -204,6 +205,24 @@ pub fn build_qr_rgba(url: &str) -> Result<(usize, Vec<u8>)> {
 fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_handler))
+        .route(
+            "/beamsen.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../assets/beamsen.svg"),
+                )
+            }),
+        )
+        .route(
+            "/beamsen-small.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../assets/beamsen-small.svg"),
+                )
+            }),
+        )
         .route("/ws", get(ws_handler))
         .route("/ca.crt", get(ca_cert_handler))
         .route("/trust", get(trust_page_handler))

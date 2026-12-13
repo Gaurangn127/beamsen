@@ -13,16 +13,14 @@ use crate::preset::{self, PresetConfig, PresetSource};
 use crate::server;
 use crate::session::{RunningSession, StreamConfig};
 
-const NIGHT: Color32 = Color32::from_rgb(26, 32, 42);
-const INK: Color32 = Color32::from_rgb(26, 33, 46);
-const PAPER: Color32 = Color32::from_rgb(248, 249, 251);
-const LINE: Color32 = Color32::from_rgb(215, 220, 228);
-const SOFT: Color32 = Color32::from_rgb(170, 182, 201);
-const MUTED: Color32 = Color32::from_rgb(83, 96, 116);
-const BLUE: Color32 = Color32::from_rgb(39, 83, 218);
-const TINT: Color32 = Color32::from_rgb(230, 237, 255);
-const RED: Color32 = Color32::from_rgb(182, 51, 53);
-const MINT: Color32 = Color32::from_rgb(128, 232, 195);
+const GRAPHITE: Color32 = Color32::from_rgb(28, 29, 32);
+const CREAM: Color32 = Color32::from_rgb(244, 242, 236);
+const ORANGE: Color32 = Color32::from_rgb(255, 79, 0);
+const OXIDE: Color32 = Color32::from_rgb(184, 58, 0);
+const LINE: Color32 = Color32::from_rgb(206, 203, 194);
+const SOFT: Color32 = Color32::from_rgb(198, 195, 188);
+const MUTED: Color32 = Color32::from_rgb(92, 89, 83);
+const TINT: Color32 = Color32::from_rgb(255, 231, 213);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuiCodec {
@@ -165,9 +163,18 @@ impl SelectedSource {
 }
 
 pub fn run_gui(rt: Arc<tokio::runtime::Runtime>) -> Result<()> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/beamsen.png"))?;
+    let logo = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    // Winit uses the small icon in the Windows title bar.
+    #[cfg(target_os = "windows")]
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/beamsen-small.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("beamsen")
+            .with_title("Beamsen")
+            .with_icon(icon)
             .with_inner_size([1020.0, 708.0])
             .with_min_inner_size([840.0, 560.0]),
         ..Default::default()
@@ -178,7 +185,10 @@ pub fn run_gui(rt: Arc<tokio::runtime::Runtime>) -> Result<()> {
         options,
         Box::new(move |cc| {
             configure_style(&cc.egui_ctx);
-            Ok(Box::new(BeamsenApp::new(rt)))
+            let texture =
+                cc.egui_ctx
+                    .load_texture("beamsen-logo", logo, egui::TextureOptions::LINEAR);
+            Ok(Box::new(BeamsenApp::new(rt, texture)))
         }),
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
@@ -229,30 +239,30 @@ fn configure_style(ctx: &egui::Context) {
         .text_styles
         .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
     let mut v = egui::Visuals::light();
-    v.panel_fill = PAPER;
-    v.window_fill = PAPER;
-    v.override_text_color = Some(INK);
-    v.extreme_bg_color = Color32::from_rgb(232, 237, 245);
+    v.panel_fill = CREAM;
+    v.window_fill = CREAM;
+    v.override_text_color = Some(GRAPHITE);
+    v.extreme_bg_color = Color32::from_rgb(228, 225, 217);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1., LINE);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(210, 217, 228);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(215, 212, 204);
     v.widgets.inactive.weak_bg_fill = Color32::WHITE;
     v.widgets.inactive.bg_stroke = Stroke::new(1., LINE);
     v.widgets.hovered.weak_bg_fill = TINT;
-    v.widgets.hovered.bg_stroke = Stroke::new(1., BLUE);
+    v.widgets.hovered.bg_stroke = Stroke::new(1., ORANGE);
     v.widgets.active.bg_fill = TINT;
-    v.selection.bg_fill = Color32::from_rgb(185, 207, 255);
-    v.selection.stroke = Stroke::new(1., BLUE);
-    v.hyperlink_color = BLUE;
+    v.selection.bg_fill = Color32::from_rgb(255, 199, 166);
+    v.selection.stroke = Stroke::new(1., OXIDE);
+    v.hyperlink_color = OXIDE;
     style.visuals = v;
     ctx.set_global_style(style);
 }
 
 fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, value: T, title: &str) -> bool {
     let selected = *current == value;
-    let label = RichText::new(title).color(if selected { Color32::WHITE } else { INK });
+    let label = RichText::new(title).color(if selected { Color32::WHITE } else { GRAPHITE });
     let button = egui::Button::new(label)
-        .fill(if selected { INK } else { Color32::WHITE })
-        .stroke(Stroke::new(1., if selected { INK } else { LINE }))
+        .fill(if selected { GRAPHITE } else { Color32::WHITE })
+        .stroke(Stroke::new(1., if selected { GRAPHITE } else { LINE }))
         .corner_radius(6);
     if ui.add(button).clicked() && !selected {
         *current = value;
@@ -287,17 +297,17 @@ fn empty_stage(ui: &mut egui::Ui) {
     let (r, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 10, Color32::from_rgb(231, 236, 246));
+    p.rect_filled(r, 10, Color32::from_rgb(233, 230, 221));
     let at = |x, y| r.center() + egui::vec2(x, y);
     for x in -15..=15 {
         for y in -4..=4 {
             let dot = at(x as f32 * 16., y as f32 * 16.);
             if r.shrink(5.).contains(dot) {
-                p.circle_filled(dot, 0.95, Color32::from_rgb(200, 208, 224));
+                p.circle_filled(dot, 0.95, Color32::from_rgb(202, 198, 186));
             }
         }
     }
-    let outline = Stroke::new(2., INK);
+    let outline = Stroke::new(2., GRAPHITE);
     let screen = egui::Rect::from_min_max(at(-101., -46.), at(-17., 6.));
     p.rect_filled(screen, 5, Color32::WHITE);
     p.rect_stroke(screen, 5, outline, egui::StrokeKind::Inside);
@@ -309,7 +319,7 @@ fn empty_stage(ui: &mut egui::Ui) {
     p.line_segment([at(69., 10.), at(81., 10.)], outline);
     for (x, y, w, h) in [(-59., -20., 66., 35.), (75., -19., 25., 43.)] {
         let tile = egui::Rect::from_center_size(at(x, y), egui::vec2(w, h));
-        p.rect_filled(tile, 3, BLUE);
+        p.rect_filled(tile, 3, ORANGE);
         let tri = vec![at(x - 3., y - 6.), at(x + 6., y), at(x - 3., y + 6.)];
         p.add(egui::Shape::convex_polygon(
             tri,
@@ -318,20 +328,21 @@ fn empty_stage(ui: &mut egui::Ui) {
         ));
     }
     for i in 0..6 {
-        p.circle_filled(at(-5. + i as f32 * 9., -19.), 1.7, BLUE);
+        p.circle_filled(at(-5. + i as f32 * 9., -19.), 1.7, ORANGE);
     }
-    p.line_segment([at(36., -25.), at(43., -19.)], Stroke::new(2., BLUE));
-    p.line_segment([at(36., -13.), at(43., -19.)], Stroke::new(2., BLUE));
+    p.line_segment([at(36., -25.), at(43., -19.)], Stroke::new(2., ORANGE));
+    p.line_segment([at(36., -13.), at(43., -19.)], Stroke::new(2., ORANGE));
     p.text(
         at(0., 44.),
         egui::Align2::CENTER_CENTER,
         "Choose a window or display to begin",
         egui::FontId::proportional(15.),
-        INK,
+        GRAPHITE,
     );
 }
 
 struct BeamsenApp {
+    logo: egui::TextureHandle,
     rt: Arc<tokio::runtime::Runtime>,
     available_sources: Vec<CaptureSourceInfo>,
     source_tab: SourceTab,
@@ -368,8 +379,9 @@ impl Drop for BeamsenApp {
 }
 
 impl BeamsenApp {
-    fn new(rt: Arc<tokio::runtime::Runtime>) -> Self {
+    fn new(rt: Arc<tokio::runtime::Runtime>, logo: egui::TextureHandle) -> Self {
         let mut app = Self {
+            logo,
             rt,
             available_sources: Vec::new(),
             source_tab: SourceTab::All,
@@ -677,19 +689,12 @@ impl BeamsenApp {
     fn library(&mut self, ui: &mut egui::Ui) {
         let live = self.session.is_some();
         *ui.visuals_mut() = egui::Visuals::dark();
-        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-        ui.visuals_mut().extreme_bg_color = Color32::from_rgb(42, 49, 59);
-        ui.visuals_mut().selection.bg_fill = Color32::from_rgb(65, 77, 96);
+        ui.visuals_mut().override_text_color = Some(CREAM);
+        ui.visuals_mut().selection.stroke = Stroke::new(1., ORANGE);
+        ui.visuals_mut().extreme_bg_color = Color32::from_rgb(43, 45, 50);
+        ui.visuals_mut().selection.bg_fill = Color32::from_rgb(111, 48, 20);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
-            let p = ui.painter();
-            for i in 0..3 {
-                let start = r.min + egui::vec2(2. + i as f32 * 9., 27.);
-                p.line_segment(
-                    [start, start + egui::vec2(10., -21.)],
-                    Stroke::new(5., MINT),
-                );
-            }
+            ui.image((self.logo.id(), egui::vec2(38., 38.)));
             ui.label(heading("beamsen", 26.));
         });
         ui.add_space(19.);
@@ -783,13 +788,13 @@ impl BeamsenApp {
                             rect,
                             7,
                             if selected {
-                                Color32::from_rgb(42, 69, 68)
+                                Color32::from_rgb(69, 42, 31)
                             } else {
-                                Color32::from_rgb(43, 51, 64)
+                                Color32::from_rgb(51, 52, 56)
                             },
                         );
                     }
-                    let color = if selected { MINT } else { SOFT };
+                    let color = if selected { ORANGE } else { SOFT };
                     let inner = rect.shrink2(egui::vec2(8., 0.));
                     let mut row = ui.new_child(
                         egui::UiBuilder::new()
@@ -803,11 +808,9 @@ impl BeamsenApp {
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 3.;
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(&src.title).size(14.).color(Color32::WHITE),
-                                )
-                                .truncate()
-                                .selectable(false),
+                                egui::Label::new(RichText::new(&src.title).size(14.).color(CREAM))
+                                    .truncate()
+                                    .selectable(false),
                             );
                             ui.add(
                                 egui::Label::new(RichText::new(&src.detail).size(12.).color(SOFT))
@@ -876,7 +879,7 @@ impl BeamsenApp {
                             source_icon(
                                 ui,
                                 matches!(src.target, CaptureTarget::MonitorIndex(_)),
-                                BLUE,
+                                ORANGE,
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -973,7 +976,7 @@ impl BeamsenApp {
     fn video(&mut self, ui: &mut egui::Ui) {
         #[cfg(target_os = "windows")]
         if self.selected.iter().any(|src| src.keep_visible) {
-            ui.label(RichText::new("Use Alt+Tab or the taskbar to bring a window back. When you switch away, only a small corner stays visible.").color(MUTED).size(13.));
+            ui.label(RichText::new("Keep the shared window open and unminimized. Other Chromium windows may also keep rendering.").color(MUTED).size(13.));
         }
         ui.add_space(12.);
         ui.label(heading("Video", 19.));
@@ -1223,7 +1226,7 @@ impl BeamsenApp {
 #[cfg(target_os = "windows")]
 fn keep_control(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
     ui.checkbox(enabled, "Keep video active")
-        .on_hover_text("Switch to this window to use it normally. When you switch away, a 28 px corner stays visible to keep video playing.")
+        .on_hover_text("Keep covered video playing in place. This can also keep other Chromium windows rendering until the last checkbox is cleared.")
         .changed()
 }
 
@@ -1246,7 +1249,7 @@ impl eframe::App for BeamsenApp {
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(NIGHT)
+                    .fill(GRAPHITE)
                     .inner_margin(Margin::symmetric(20, 24)),
             )
             .show(ui, |ui| self.library(ui));
@@ -1260,7 +1263,7 @@ impl eframe::App for BeamsenApp {
             )
             .show(ui, |ui| {
                 if let Some(error) = &self.error_msg {
-                    ui.colored_label(RED, error);
+                    ui.colored_label(OXIDE, error);
                 }
                 ui.horizontal(|ui| {
                     let count = self.selected.len();
@@ -1283,10 +1286,14 @@ impl eframe::App for BeamsenApp {
                         } else {
                             "Start streaming"
                         };
-                        let button = egui::Button::new(heading(label, 16.).color(Color32::WHITE))
-                            .fill(if live { RED } else { BLUE })
-                            .min_size(egui::vec2(172., 44.))
-                            .corner_radius(8);
+                        let button = egui::Button::new(heading(label, 16.).color(if live {
+                            CREAM
+                        } else {
+                            GRAPHITE
+                        }))
+                        .fill(if live { OXIDE } else { ORANGE })
+                        .min_size(egui::vec2(172., 44.))
+                        .corner_radius(8);
                         if ui
                             .add_enabled(live || count > 0 || cfg!(target_os = "linux"), button)
                             .clicked()
@@ -1305,11 +1312,7 @@ impl eframe::App for BeamsenApp {
                             ui.painter().circle_filled(
                                 r.center(),
                                 4.,
-                                if live {
-                                    Color32::from_rgb(26, 143, 96)
-                                } else {
-                                    MUTED
-                                },
+                                if live { ORANGE } else { MUTED },
                             );
                             ui.add(
                                 egui::Label::new(RichText::new(caption).color(MUTED)).truncate(),
@@ -1322,7 +1325,7 @@ impl eframe::App for BeamsenApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(PAPER)
+                    .fill(CREAM)
                     .inner_margin(Margin::symmetric(28, 24)),
             )
             .show(ui, |ui| {

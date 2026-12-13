@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="32" height="32">
+  <title>Beamsen</title>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="#1C1D20"/>
+  <g fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M64 36H30a6 6 0 0 0-6 6v28a6 6 0 0 0 6 6h14M84 52h14a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H64" stroke="#F4F2EC"/>
+    <path d="M41 88 65 48M56 88 80 48" stroke="#FF4F00"/>
+  </g>
+</svg>

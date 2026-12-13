@@ -88,7 +88,7 @@ struct ShareArgs {
     #[arg(long)]
     portal: bool,
 
-    /// Keep captured windows drawing above fullscreen apps by parking a corner on screen.
+    /// Keep covered Chromium windows drawing in place while streaming.
     #[cfg(target_os = "windows")]
     #[arg(long)]
     keep_visible: bool,

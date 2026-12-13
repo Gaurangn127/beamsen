@@ -373,6 +373,7 @@ dependencies = [
  "ashpd",
  "axum",
  "axum-server",
+ "cc",
  "clap",
  "eframe",
  "fast_image_resize",

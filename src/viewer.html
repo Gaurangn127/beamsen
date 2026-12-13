@@ -4,14 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>beamsen viewer</title>
+  <link rel="icon" href="/beamsen.svg" type="image/svg+xml" sizes="any" />
+  <link rel="icon" href="/beamsen-small.svg" type="image/svg+xml" sizes="16x16 20x20 24x24 32x32" />
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
       height: 100%;
-      background: #0b0d10;
-      color: #e6edf3;
+      background: #111214;
+      color: #F4F2EC;
       font-family: system-ui, -apple-system, sans-serif;
       overflow: hidden;
       touch-action: manipulation;
@@ -48,16 +50,27 @@
     .hud.hidden { opacity: 0; }
     .pill, button {
       pointer-events: auto;
-      background: rgba(18, 22, 28, 0.78);
+      background: rgba(28, 29, 32, 0.9);
       backdrop-filter: blur(8px);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 999px;
-      color: #e6edf3;
+      color: #F4F2EC;
       font-size: 12px;
       padding: 6px 12px;
     }
     .actions { display: flex; gap: 6px; }
     button { cursor: pointer; }
+    button:hover, button:focus-visible { border-color: #FF4F00; }
+    button:active { background: #B83A00; }
+    #status::before {
+      content: "";
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      margin-right: 6px;
+      border-radius: 50%;
+      background: #FF4F00;
+    }
   </style>
 </head>
 <body>

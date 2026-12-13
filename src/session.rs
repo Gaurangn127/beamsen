@@ -29,7 +29,7 @@ pub struct RunningSession {
     pub tls: bool,
     pub hub: Arc<FrameHub>,
     #[cfg(target_os = "windows")]
-    parked: Vec<crate::occlusion::ParkedWindow>,
+    preview: crate::occlusion::Preview,
     capture_handle: Option<CaptureHandle>,
     encode_task: Option<tokio::task::JoinHandle<Result<()>>>,
     server_task: Option<tokio::task::JoinHandle<Result<()>>>,
@@ -69,7 +69,7 @@ impl RunningSession {
             tls: config.tls,
             hub,
             #[cfg(target_os = "windows")]
-            parked: Vec::new(),
+            preview: Default::default(),
             capture_handle: Some(capture_handle),
             encode_task: Some(encode_task),
             server_task: Some(server_task),
@@ -78,24 +78,11 @@ impl RunningSession {
 
     #[cfg(target_os = "windows")]
     pub fn keep_visible(&mut self, index: usize, enabled: bool) -> Result<()> {
-        let id = self
-            .capture_handle
+        self.capture_handle
             .as_ref()
-            .and_then(|h| h.window(index))
+            .and_then(|handle| handle.window(index))
             .ok_or_else(|| anyhow::anyhow!("Select a running window source"))?;
-        if let Some(found) = self.parked.iter().position(|p| p.id == id) {
-            if !enabled {
-                self.parked[found].restore()?;
-                self.parked.remove(found);
-            }
-        } else if enabled {
-            let slot = (0..4)
-                .find(|i| !self.parked.iter().any(|p| p.slot == *i))
-                .ok_or_else(|| anyhow::anyhow!("All four screen corners are in use"))?;
-            self.parked
-                .push(crate::occlusion::ParkedWindow::park(id, slot)?);
-        }
-        Ok(())
+        self.preview.set(index, enabled)
     }
 
     pub fn viewer_count(&self) -> usize {
@@ -112,13 +99,7 @@ impl RunningSession {
         self.hub.close_all();
 
         #[cfg(target_os = "windows")]
-        let restore_res = {
-            let mut result = Ok(());
-            for mut window in self.parked.drain(..) {
-                result = result.and(window.restore());
-            }
-            result
-        };
+        self.preview.stop();
         let capture_res = self
             .capture_handle
             .take()
@@ -139,8 +120,6 @@ impl RunningSession {
 
         srv_res?;
         enc_res?;
-        #[cfg(target_os = "windows")]
-        restore_res?;
         capture_res?;
         Ok(())
     }
@@ -220,7 +199,7 @@ mod tests {
             lan_url: String::new(),
             tls: false,
             hub: hub.clone(),
-            parked: Vec::new(),
+            preview: Default::default(),
             capture_handle: None,
             encode_task: Some(tokio::spawn(async { anyhow::bail!("encoding failed") })),
             server_task: Some(tokio::spawn(async move {

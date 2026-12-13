@@ -49,7 +49,7 @@ JPEG uses unencrypted HTTP by default. Use it only on a trusted network or enabl
 
 If a Chrome or Discord video goes blank behind another app, restore the window from the taskbar and select **Keep video active** beside that source. You can also toggle it while streaming. The CLI flag `--keep-visible` applies to all selected windows.
 
-Use **Alt+Tab** or click the window on the taskbar to bring it back and change settings while streaming. When you switch away, Beamsen remembers its latest position and size and moves it to an outside corner, keeping a 28 × 28 pixel area above other apps while capturing the full window. You can use up to four corners. Turn the option off or stop streaming to restore the latest placement and always-on-top state. Leave the source on the active desktop and avoid minimizing it. If an exclusive fullscreen app covers the corner, try borderless fullscreen.
+The window stays in place, including when maximized. You can switch with **Alt+Tab** and open new windows normally. Keep the shared window unminimized on the active desktop. A transparent helper window uses Chromium's taskbar preview behavior. This can keep other Chromium windows rendering and increase power use while enabled. Clear the last checked source or stop the stream to close the helper.
 
 This mode does not change browser policies or Discord startup settings. **Earlier browser settings** offers optional removal of matching Chrome or Edge settings from older releases. Only remove them if you know Beamsen set them. Older releases did not save the original values or Discord shortcuts.
 
@@ -81,7 +81,13 @@ beamsen share --portal --layout stack --crop 0,0,100%,100% --crop 72%,0,28%,100%
 ### Windows
 ```powershell
 cargo build --release
+# Optional per-user install for Windows Start search
+.\install-windows.ps1
 ```
+
+Search for **Beamsen** in Start. The script copies the executable to `%LOCALAPPDATA%\Programs\Beamsen` and adds a shortcut for your account. Close the installed app and rerun the script after rebuilding to update it.
+
+The [SVG logo](assets/beamsen.svg) is the viewer favicon. The desktop app uses PNG and Windows icon sizes rendered from it. To refresh those after editing the SVG, follow the two commands in [render-icons.cjs](assets/render-icons.cjs) before building.
 
 ### Linux (Ubuntu / Debian)
 ```bash
