@@ -20,6 +20,7 @@ use super::{CaptureSourceInfo, CaptureTarget, RawFrame, SourceKind, SourceSink};
 use crate::compose::CropRect;
 
 pub struct WindowsCaptureHandle {
+    pub window: Option<isize>,
     control: CaptureControl<CaptureHandler, anyhow::Error>,
 }
 
@@ -162,7 +163,11 @@ pub fn list_sources() -> Result<Vec<CaptureSourceInfo>> {
         .into_iter()
         .enumerate()
     {
-        let name = monitor.name().unwrap_or_else(|_| format!("Display {}", i + 1));
+        let name = monitor
+            .name()
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Display {}", i + 1));
         let dims = match (monitor.width(), monitor.height()) {
             (Ok(w), Ok(h)) => format!("{w}x{h}"),
             _ => "unknown size".into(),
@@ -209,8 +214,8 @@ pub fn start_capture(
 
     match target {
         CaptureTarget::MonitorIndex(idx) => {
-            let monitor = Monitor::from_index(idx)
-                .with_context(|| format!("Monitor #{idx} not found"))?;
+            let monitor =
+                Monitor::from_index(idx).with_context(|| format!("Monitor #{idx} not found"))?;
             let name = monitor.name().unwrap_or_else(|_| format!("Display #{idx}"));
             println!("Capturing monitor #{idx}: {name}");
             let settings = Settings::new(
@@ -225,7 +230,10 @@ pub fn start_capture(
             );
             let control = CaptureHandler::start_free_threaded(settings)
                 .map_err(|e| anyhow!("Failed to start monitor capture: {e}"))?;
-            Ok(WindowsCaptureHandle { control })
+            Ok(WindowsCaptureHandle {
+                control,
+                window: None,
+            })
         }
         CaptureTarget::WindowHandle(hwnd) => {
             let window = Window::enumerate()
@@ -233,11 +241,11 @@ pub fn start_capture(
                 .into_iter()
                 .find(|w| w.as_raw_hwnd() as isize == hwnd && w.is_valid())
                 .ok_or_else(|| {
-                    anyhow!(
-                        "Selected window is no longer open; click Refresh and select it again."
-                    )
+                    anyhow!("Selected window is no longer open; click Refresh and select it again.")
                 })?;
-            let title = window.title().unwrap_or_else(|_| format!("HWND 0x{:X}", hwnd as usize));
+            let title = window
+                .title()
+                .unwrap_or_else(|_| format!("HWND 0x{:X}", hwnd as usize));
             warn_if_minimized(&window, &title);
             warn_if_cloaked(&window, &title);
             println!("Capturing window (HWND 0x{:X}): {title}", hwnd as usize);
@@ -301,7 +309,12 @@ fn is_beamsen_cli_console(title: &str, process: &str) -> bool {
     let proc_lower = process.to_lowercase();
     let is_terminal = matches!(
         proc_lower.as_str(),
-        "cmd.exe" | "conhost.exe" | "windowsterminal.exe" | "powershell.exe" | "pwsh.exe" | "unknown"
+        "cmd.exe"
+            | "conhost.exe"
+            | "windowsterminal.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "unknown"
     );
     if !is_terminal {
         return false;
@@ -348,6 +361,7 @@ fn start_window_capture(
     os_interval: Duration,
     flags: HandlerFlags,
 ) -> Result<WindowsCaptureHandle> {
+    let hwnd = window.as_raw_hwnd() as isize;
     let settings = Settings::new(
         window,
         CursorCaptureSettings::Default,
@@ -360,7 +374,10 @@ fn start_window_capture(
     );
     let control = CaptureHandler::start_free_threaded(settings)
         .map_err(|e| anyhow!("Failed to start window capture: {e}"))?;
-    Ok(WindowsCaptureHandle { control })
+    Ok(WindowsCaptureHandle {
+        control,
+        window: Some(hwnd),
+    })
 }
 
 /// Detect an uninitialized/cleared DWM transition surface where sampled pixels are all [0, 0, 0, 0].

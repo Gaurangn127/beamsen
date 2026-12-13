@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Margin, RichText, Stroke, Vec2};
 
 use crate::capture::{self, CaptureSourceInfo, CaptureTarget, SourceKind};
 use crate::compose::{CropRect, LayoutMode, SourceSpec};
@@ -13,12 +13,16 @@ use crate::preset::{self, PresetConfig, PresetSource};
 use crate::server;
 use crate::session::{RunningSession, StreamConfig};
 
-const BG_WINDOW: Color32 = Color32::from_rgb(13, 17, 23);
-const BG_PANEL: Color32 = Color32::from_rgb(17, 22, 29);
-const BG_CARD: Color32 = Color32::from_rgb(23, 29, 39);
-const BG_CARD_ACTIVE: Color32 = Color32::from_rgb(24, 38, 34);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(44, 52, 65);
-const BORDER_ACTIVE: Color32 = Color32::from_rgb(52, 168, 102);
+const NIGHT: Color32 = Color32::from_rgb(26, 32, 42);
+const INK: Color32 = Color32::from_rgb(26, 33, 46);
+const PAPER: Color32 = Color32::from_rgb(248, 249, 251);
+const LINE: Color32 = Color32::from_rgb(215, 220, 228);
+const SOFT: Color32 = Color32::from_rgb(170, 182, 201);
+const MUTED: Color32 = Color32::from_rgb(83, 96, 116);
+const BLUE: Color32 = Color32::from_rgb(39, 83, 218);
+const TINT: Color32 = Color32::from_rgb(230, 237, 255);
+const RED: Color32 = Color32::from_rgb(182, 51, 53);
+const MINT: Color32 = Color32::from_rgb(128, 232, 195);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GuiCodec {
@@ -30,9 +34,9 @@ enum GuiCodec {
 impl GuiCodec {
     fn label(self) -> &'static str {
         match self {
-            Self::Jpeg => "JPEG (HTTP)",
+            Self::Jpeg => "JPEG",
             #[cfg(any(target_os = "windows", feature = "h264"))]
-            Self::H264 => "H.264 (HW + HTTPS)",
+            Self::H264 => "H.264",
         }
     }
 
@@ -76,7 +80,7 @@ impl CropPreset {
     fn label(self) -> &'static str {
         match self {
             Self::Full => "Full",
-            Self::DiscordRightChat => "Right Chat (72%)",
+            Self::DiscordRightChat => "Right chat (28%)",
             Self::LeftThird => "Left Strip (30%)",
             Self::TopHalf => "Top Half (50%)",
             Self::BottomHalf => "Bottom Half (50%)",
@@ -110,7 +114,8 @@ impl CropPreset {
 #[derive(Debug, Clone)]
 struct SelectedSource {
     label: String,
-    kind_badge: String,
+    #[cfg(target_os = "windows")]
+    keep_visible: bool,
     detail: String,
     target: CaptureTarget,
     crop_preset: CropPreset,
@@ -118,6 +123,16 @@ struct SelectedSource {
 }
 
 impl SelectedSource {
+    #[cfg(target_os = "windows")]
+    fn is_window(&self) -> bool {
+        matches!(
+            self.target,
+            CaptureTarget::WindowHandle(_)
+                | CaptureTarget::WindowIndex(_)
+                | CaptureTarget::WindowTitle(_)
+        )
+    }
+
     fn active_crop_str(&self) -> Option<&str> {
         match self.crop_preset {
             CropPreset::Full => None,
@@ -130,7 +145,10 @@ impl SelectedSource {
     }
 
     fn to_source_spec(&self) -> Result<SourceSpec> {
-        let crop = self.active_crop_str().map(str::parse::<CropRect>).transpose()?;
+        let crop = self
+            .active_crop_str()
+            .map(str::parse::<CropRect>)
+            .transpose()?;
         Ok(SourceSpec {
             target: self.target.clone(),
             crop,
@@ -146,143 +164,12 @@ impl SelectedSource {
     }
 }
 
-#[derive(Clone, Copy)]
-struct TagColors {
-    bg: Color32,
-    border: Color32,
-    fg: Color32,
-}
-
-fn tag_pill(ui: &mut egui::Ui, text: &str, colors: TagColors) {
-    egui::Frame::new()
-        .fill(colors.bg)
-        .stroke(Stroke::new(1.0, colors.border))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(10.5)
-                    .strong()
-                    .color(colors.fg),
-            );
-        });
-}
-
-fn monitor_tag_colors() -> TagColors {
-    TagColors {
-        bg: Color32::from_rgb(16, 38, 66),
-        border: Color32::from_rgb(56, 139, 253),
-        fg: Color32::from_rgb(147, 197, 253),
-    }
-}
-
-fn window_tag_colors(hint: &str) -> TagColors {
-    let lower = hint.to_lowercase();
-    if lower.contains("discord") {
-        TagColors {
-            bg: Color32::from_rgb(33, 36, 78),
-            border: Color32::from_rgb(106, 117, 245),
-            fg: Color32::from_rgb(180, 187, 255),
-        }
-    } else if lower.contains("chrome")
-        || lower.contains("edge")
-        || lower.contains("brave")
-        || lower.contains("firefox")
-    {
-        TagColors {
-            bg: Color32::from_rgb(15, 45, 50),
-            border: Color32::from_rgb(45, 212, 191),
-            fg: Color32::from_rgb(153, 246, 228),
-        }
-    } else if lower.contains("meet") || lower.contains("zoom") || lower.contains("teams") {
-        TagColors {
-            bg: Color32::from_rgb(18, 49, 36),
-            border: Color32::from_rgb(52, 211, 153),
-            fg: Color32::from_rgb(167, 243, 208),
-        }
-    } else {
-        TagColors {
-            bg: Color32::from_rgb(38, 30, 58),
-            border: Color32::from_rgb(168, 127, 243),
-            fg: Color32::from_rgb(216, 195, 255),
-        }
-    }
-}
-
-fn live_tag_colors() -> TagColors {
-    TagColors {
-        bg: Color32::from_rgb(16, 52, 34),
-        border: Color32::from_rgb(52, 211, 153),
-        fg: Color32::from_rgb(110, 231, 183),
-    }
-}
-
-fn crop_tag_colors() -> TagColors {
-    TagColors {
-        bg: Color32::from_rgb(54, 35, 14),
-        border: Color32::from_rgb(245, 158, 11),
-        fg: Color32::from_rgb(252, 211, 77),
-    }
-}
-
-fn neutral_tag_colors() -> TagColors {
-    TagColors {
-        bg: Color32::from_rgb(30, 36, 46),
-        border: Color32::from_rgb(66, 76, 92),
-        fg: Color32::from_rgb(184, 194, 210),
-    }
-}
-
-fn tls_tag_colors() -> TagColors {
-    TagColors {
-        bg: Color32::from_rgb(48, 40, 16),
-        border: Color32::from_rgb(234, 179, 8),
-        fg: Color32::from_rgb(253, 224, 71),
-    }
-}
-
-fn card_frame(active: bool) -> egui::Frame {
-    egui::Frame::new()
-        .fill(if active { BG_CARD_ACTIVE } else { BG_CARD })
-        .stroke(Stroke::new(
-            1.0,
-            if active { BORDER_ACTIVE } else { BORDER_SUBTLE },
-        ))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-}
-
-fn split_process_and_dims(detail: &str) -> (&str, Option<&str>) {
-    if let Some((head, tail)) = detail.rsplit_once(" (")
-        && let Some(dims) = tail.strip_suffix(')')
-    {
-        return (head, Some(dims));
-    }
-    (detail, None)
-}
-
-fn short_app_badge(src: &CaptureSourceInfo) -> String {
-    match src.kind {
-        SourceKind::Monitor => format!("M{}", src.index),
-        SourceKind::Window => {
-            let (proc_name, _) = split_process_and_dims(&src.detail);
-            let stem = proc_name.strip_suffix(".exe").unwrap_or(proc_name).trim();
-            if stem.is_empty() || stem.eq_ignore_ascii_case("unknown") {
-                format!("W{}", src.index)
-            } else {
-                stem.chars().take(12).collect()
-            }
-        }
-    }
-}
-
 pub fn run_gui(rt: Arc<tokio::runtime::Runtime>) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("beamsen — Live LAN Streamer")
-            .with_inner_size([960.0, 660.0])
-            .with_min_inner_size([780.0, 540.0]),
+            .with_title("beamsen")
+            .with_inner_size([1020.0, 708.0])
+            .with_min_inner_size([840.0, 560.0]),
         ..Default::default()
     };
 
@@ -297,29 +184,151 @@ pub fn run_gui(rt: Arc<tokio::runtime::Runtime>) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
 }
 
+fn heading(text: &str, size: f32) -> RichText {
+    RichText::new(text)
+        .family(egui::FontFamily::Name("heading".into()))
+        .size(size)
+}
+
 fn configure_style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut family = fonts.families[&egui::FontFamily::Proportional].clone();
+    #[cfg(target_os = "windows")]
+    if let Some(path) = std::env::var_os("WINDIR") {
+        let dir = std::path::PathBuf::from(path).join("Fonts");
+        if let Ok(bytes) = std::fs::read(dir.join("segoeui.ttf")) {
+            fonts
+                .font_data
+                .insert("segoe".into(), egui::FontData::from_owned(bytes).into());
+            family.insert(0, "segoe".into());
+            fonts
+                .families
+                .insert(egui::FontFamily::Proportional, family.clone());
+        }
+        if let Ok(bytes) = std::fs::read(dir.join("seguisb.ttf")) {
+            fonts
+                .font_data
+                .insert("semibold".into(), egui::FontData::from_owned(bytes).into());
+            family.insert(0, "semibold".into());
+        }
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("heading".into()), family);
+    ctx.set_fonts(fonts);
+    ctx.set_theme(egui::Theme::Light);
     let mut style = (*ctx.global_style()).clone();
-    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    style.spacing.button_padding = Vec2::new(10.0, 5.0);
-
-    let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = BG_WINDOW;
-    visuals.panel_fill = BG_PANEL;
-    visuals.faint_bg_color = BG_CARD;
-    visuals.extreme_bg_color = Color32::from_rgb(10, 13, 18);
-    visuals.window_corner_radius = CornerRadius::same(8);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 35, 46);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 47, 62);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(46, 58, 76);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
-    visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
-    style.visuals = visuals;
-
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(12.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.slider_width = 150.0;
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+    let mut v = egui::Visuals::light();
+    v.panel_fill = PAPER;
+    v.window_fill = PAPER;
+    v.override_text_color = Some(INK);
+    v.extreme_bg_color = Color32::from_rgb(232, 237, 245);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1., LINE);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(210, 217, 228);
+    v.widgets.inactive.weak_bg_fill = Color32::WHITE;
+    v.widgets.inactive.bg_stroke = Stroke::new(1., LINE);
+    v.widgets.hovered.weak_bg_fill = TINT;
+    v.widgets.hovered.bg_stroke = Stroke::new(1., BLUE);
+    v.widgets.active.bg_fill = TINT;
+    v.selection.bg_fill = Color32::from_rgb(185, 207, 255);
+    v.selection.stroke = Stroke::new(1., BLUE);
+    v.hyperlink_color = BLUE;
+    style.visuals = v;
     ctx.set_global_style(style);
+}
+
+fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, value: T, title: &str) -> bool {
+    let selected = *current == value;
+    let label = RichText::new(title).color(if selected { Color32::WHITE } else { INK });
+    let button = egui::Button::new(label)
+        .fill(if selected { INK } else { Color32::WHITE })
+        .stroke(Stroke::new(1., if selected { INK } else { LINE }))
+        .corner_radius(6);
+    if ui.add(button).clicked() && !selected {
+        *current = value;
+        true
+    } else {
+        false
+    }
+}
+
+fn source_icon(ui: &mut egui::Ui, display: bool, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::hover());
+    let p = ui.painter();
+    let at = |x, y| rect.min + egui::vec2(x, y);
+    let stroke = Stroke::new(1.5, color);
+    p.rect_stroke(
+        egui::Rect::from_min_max(at(1., 3.), at(23., 18.)),
+        3,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    if display {
+        p.line_segment([at(12., 18.), at(12., 21.)], stroke);
+        p.line_segment([at(7., 21.), at(17., 21.)], stroke);
+    } else {
+        p.line_segment([at(2., 8.), at(22., 8.)], stroke);
+        p.circle_filled(at(5., 5.5), 1., color);
+    }
+}
+
+// A small diagram of the desktop-to-phone workflow, drawn at the native scale.
+fn empty_stage(ui: &mut egui::Ui) {
+    let (r, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 10, Color32::from_rgb(231, 236, 246));
+    let at = |x, y| r.center() + egui::vec2(x, y);
+    for x in -15..=15 {
+        for y in -4..=4 {
+            let dot = at(x as f32 * 16., y as f32 * 16.);
+            if r.shrink(5.).contains(dot) {
+                p.circle_filled(dot, 0.95, Color32::from_rgb(200, 208, 224));
+            }
+        }
+    }
+    let outline = Stroke::new(2., INK);
+    let screen = egui::Rect::from_min_max(at(-101., -46.), at(-17., 6.));
+    p.rect_filled(screen, 5, Color32::WHITE);
+    p.rect_stroke(screen, 5, outline, egui::StrokeKind::Inside);
+    p.line_segment([at(-59., 6.), at(-59., 14.)], outline);
+    p.line_segment([at(-76., 14.), at(-42., 14.)], outline);
+    let phone = egui::Rect::from_min_max(at(57., -50.), at(93., 16.));
+    p.rect_filled(phone, 8, Color32::WHITE);
+    p.rect_stroke(phone, 8, outline, egui::StrokeKind::Inside);
+    p.line_segment([at(69., 10.), at(81., 10.)], outline);
+    for (x, y, w, h) in [(-59., -20., 66., 35.), (75., -19., 25., 43.)] {
+        let tile = egui::Rect::from_center_size(at(x, y), egui::vec2(w, h));
+        p.rect_filled(tile, 3, BLUE);
+        let tri = vec![at(x - 3., y - 6.), at(x + 6., y), at(x - 3., y + 6.)];
+        p.add(egui::Shape::convex_polygon(
+            tri,
+            Color32::WHITE,
+            Stroke::NONE,
+        ));
+    }
+    for i in 0..6 {
+        p.circle_filled(at(-5. + i as f32 * 9., -19.), 1.7, BLUE);
+    }
+    p.line_segment([at(36., -25.), at(43., -19.)], Stroke::new(2., BLUE));
+    p.line_segment([at(36., -13.), at(43., -19.)], Stroke::new(2., BLUE));
+    p.text(
+        at(0., 44.),
+        egui::Align2::CENTER_CENTER,
+        "Choose a window or display to begin",
+        egui::FontId::proportional(15.),
+        INK,
+    );
 }
 
 struct BeamsenApp {
@@ -347,8 +356,9 @@ struct BeamsenApp {
     show_ca_qr: bool,
     status_note: Option<String>,
     error_msg: Option<String>,
+    show_presets: bool,
     #[cfg(target_os = "windows")]
-    occlusion_status: crate::occlusion::OcclusionStatus,
+    legacy: Vec<(&'static str, &'static str)>,
 }
 
 impl Drop for BeamsenApp {
@@ -381,8 +391,9 @@ impl BeamsenApp {
             show_ca_qr: false,
             status_note: None,
             error_msg: None,
+            show_presets: false,
             #[cfg(target_os = "windows")]
-            occlusion_status: crate::occlusion::OcclusionStatus::default(),
+            legacy: Vec::new(),
         };
         app.refresh_sources();
         app.refresh_presets();
@@ -392,8 +403,9 @@ impl BeamsenApp {
     fn refresh_sources(&mut self) {
         #[cfg(target_os = "windows")]
         {
-            self.occlusion_status = crate::occlusion::inspect_status();
+            self.legacy = crate::occlusion::legacy_policies();
         }
+
         match capture::list_sources() {
             Ok(sources) => {
                 self.available_sources = sources;
@@ -426,9 +438,11 @@ impl BeamsenApp {
                 .map(CaptureTarget::WindowHandle)
                 .unwrap_or(CaptureTarget::WindowIndex(src.index)),
         };
+        self.status_note = None;
         self.selected.push(SelectedSource {
             label: src.title.clone(),
-            kind_badge: short_app_badge(src),
+            #[cfg(target_os = "windows")]
+            keep_visible: false,
             detail: src.detail.clone(),
             target,
             crop_preset: CropPreset::Full,
@@ -437,22 +451,22 @@ impl BeamsenApp {
     }
 
     fn is_source_selected(&self, src: &CaptureSourceInfo) -> bool {
-        self.selected.iter().any(|sel| match (&sel.target, src.kind) {
-            (CaptureTarget::MonitorIndex(idx), SourceKind::Monitor) => *idx == src.index,
-            (CaptureTarget::WindowHandle(hwnd), SourceKind::Window) => {
-                src.native_id == Some(*hwnd)
-            }
-            (CaptureTarget::WindowIndex(idx), SourceKind::Window) => *idx == src.index,
-            _ => false,
-        })
+        self.selected
+            .iter()
+            .any(|sel| match (&sel.target, src.kind) {
+                (CaptureTarget::MonitorIndex(idx), SourceKind::Monitor) => *idx == src.index,
+                (CaptureTarget::WindowHandle(hwnd), SourceKind::Window) => {
+                    src.native_id == Some(*hwnd)
+                }
+                (CaptureTarget::WindowIndex(idx), SourceKind::Window) => *idx == src.index,
+                _ => false,
+            })
     }
 
     fn remove_matching_source(&mut self, src: &CaptureSourceInfo) {
         self.selected.retain(|sel| !match (&sel.target, src.kind) {
             (CaptureTarget::MonitorIndex(idx), SourceKind::Monitor) => *idx == src.index,
-            (CaptureTarget::WindowHandle(hwnd), SourceKind::Window) => {
-                src.native_id == Some(*hwnd)
-            }
+            (CaptureTarget::WindowHandle(hwnd), SourceKind::Window) => src.native_id == Some(*hwnd),
             (CaptureTarget::WindowIndex(idx), SourceKind::Window) => *idx == src.index,
             _ => false,
         });
@@ -502,12 +516,22 @@ impl BeamsenApp {
             print_banner: false,
         };
 
+        self.show_presets = false;
         let start_res = self.rt.block_on(RunningSession::start(config));
         match start_res {
             Ok(session) => {
                 self.show_ca_qr = false;
                 self.load_qr_for_url(ctx, &session.lan_url);
                 self.session = Some(session);
+                #[cfg(target_os = "windows")]
+                for (idx, source) in self.selected.iter_mut().enumerate() {
+                    if source.keep_visible
+                        && let Err(err) = self.session.as_mut().unwrap().keep_visible(idx, true)
+                    {
+                        source.keep_visible = false;
+                        self.error_msg = Some(format!("{}: {err:#}", source.label));
+                    }
+                }
             }
             Err(err) => {
                 self.error_msg = Some(format!("Failed to start stream: {err:#}"));
@@ -519,11 +543,8 @@ impl BeamsenApp {
         match server::build_qr_rgba(url) {
             Ok((size, rgba)) => {
                 let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba);
-                self.qr_texture = Some(ctx.load_texture(
-                    "beamsen_qr",
-                    image,
-                    egui::TextureOptions::NEAREST,
-                ));
+                self.qr_texture =
+                    Some(ctx.load_texture("beamsen_qr", image, egui::TextureOptions::NEAREST));
             }
             Err(err) => {
                 self.status_note = Some(format!("QR generation error: {err}"));
@@ -532,11 +553,13 @@ impl BeamsenApp {
     }
 
     fn stop_stream(&mut self) {
+        self.error_msg = None;
         if let Some(mut session) = self.session.take()
             && let Err(err) = self.rt.block_on(session.stop())
         {
             self.error_msg = Some(format!("Stream ended with error: {err:#}"));
         }
+        self.status_note = None;
         self.qr_texture = None;
         self.show_ca_qr = false;
     }
@@ -574,35 +597,26 @@ impl BeamsenApp {
                     other => anyhow::bail!("Unsupported codec '{other}' in preset"),
                 }
             }
-            self.tls = cfg.tls.unwrap_or_else(|| self.codec != GuiCodec::Jpeg);
+            self.tls = self.codec != GuiCodec::Jpeg || cfg.tls.unwrap_or(false);
 
             let mut loaded_sources = Vec::new();
             for ps in &cfg.sources {
                 let spec = ps.to_source_spec()?;
                 let (crop_preset, crop_text) = CropPreset::from_crop_str(ps.crop.as_deref());
-                let (kind_badge, label, detail) = match &spec.target {
-                    CaptureTarget::MonitorIndex(i) => {
-                        (format!("M{i}"), format!("Monitor #{i}"), "Display".into())
+                let (label, detail) = match &spec.target {
+                    CaptureTarget::MonitorIndex(i) => (format!("Monitor #{i}"), "Display"),
+                    CaptureTarget::WindowHandle(h) => {
+                        (format!("HWND 0x{:X}", *h as usize), "Window handle")
                     }
-                    CaptureTarget::WindowHandle(h) => (
-                        "Win".into(),
-                        format!("HWND 0x{:X}", *h as usize),
-                        "Window handle".into(),
-                    ),
-                    CaptureTarget::WindowIndex(i) => {
-                        (format!("W{i}"), format!("Window #{i}"), "Preset target".into())
-                    }
-                    CaptureTarget::WindowTitle(t) => {
-                        ("Win".into(), t.clone(), "Title match".into())
-                    }
-                    CaptureTarget::Portal => {
-                        ("Portal".into(), "Desktop Portal".into(), "Linux".into())
-                    }
+                    CaptureTarget::WindowIndex(i) => (format!("Window #{i}"), "Preset target"),
+                    CaptureTarget::WindowTitle(t) => (t.clone(), "Title match"),
+                    CaptureTarget::Portal => ("Desktop Portal".into(), "Linux"),
                 };
                 loaded_sources.push(SelectedSource {
                     label,
-                    kind_badge,
-                    detail,
+                    #[cfg(target_os = "windows")]
+                    keep_visible: false,
+                    detail: detail.into(),
                     target: spec.target,
                     crop_preset,
                     crop_text,
@@ -660,771 +674,687 @@ impl BeamsenApp {
         }
     }
 
-    fn draw_available_source_row(&mut self, ui: &mut egui::Ui, src: &CaptureSourceInfo) {
-        let active = self.is_source_selected(src);
-        let badge = short_app_badge(src);
-        let badge_colors = match src.kind {
-            SourceKind::Monitor => monitor_tag_colors(),
-            SourceKind::Window => window_tag_colors(&format!("{} {}", src.title, src.detail)),
-        };
-
-        let (_, dims_opt) = split_process_and_dims(&src.detail);
-
-        card_frame(active).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                tag_pill(ui, &badge, badge_colors);
-
-                // Action button pinned to the right edge so long titles never push it off-screen.
+    fn library(&mut self, ui: &mut egui::Ui) {
+        let live = self.session.is_some();
+        *ui.visuals_mut() = egui::Visuals::dark();
+        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+        ui.visuals_mut().extreme_bg_color = Color32::from_rgb(42, 49, 59);
+        ui.visuals_mut().selection.bg_fill = Color32::from_rgb(65, 77, 96);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
+            let p = ui.painter();
+            for i in 0..3 {
+                let start = r.min + egui::vec2(2. + i as f32 * 9., 27.);
+                p.line_segment(
+                    [start, start + egui::vec2(10., -21.)],
+                    Stroke::new(5., MINT),
+                );
+            }
+            ui.label(heading("beamsen", 26.));
+        });
+        ui.add_space(19.);
+        ui.horizontal(|ui| {
+            ui.label(heading(if live { "On air" } else { "Sources" }, 17.));
+            if !live {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let btn = if active {
-                        egui::Button::new(
-                            RichText::new("Selected")
-                                .size(11.5)
-                                .strong()
-                                .color(Color32::from_rgb(167, 243, 208)),
-                        )
-                        .fill(Color32::from_rgb(20, 74, 48))
+                    if ui.button("Refresh").clicked() {
+                        self.refresh_sources();
+                    }
+                });
+            }
+        });
+        if live {
+            ui.add_space(4.);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (idx, source) in self.selected.iter_mut().enumerate() {
+                    ui.push_id(idx, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&source.label).strong()).truncate())
+                            .on_hover_text(&source.label);
+                        if let Some(crop) = source.active_crop_str() {
+                            ui.label(RichText::new(crop).color(SOFT));
+                        }
+                        #[cfg(target_os = "windows")]
+                        if source.is_window() && keep_control(ui, &mut source.keep_visible) {
+                            if let Err(err) = self
+                                .session
+                                .as_mut()
+                                .unwrap()
+                                .keep_visible(idx, source.keep_visible)
+                            {
+                                source.keep_visible = !source.keep_visible;
+                                self.error_msg = Some(format!("{err:#}"));
+                            }
+                        }
+                        ui.separator();
+                    });
+                }
+            });
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if ui.button("Add desktop picker").clicked() {
+            self.selected.push(SelectedSource {
+                label: "Desktop picker".into(),
+                detail: "Wayland / X11".into(),
+                target: CaptureTarget::Portal,
+                crop_preset: CropPreset::Full,
+                crop_text: String::new(),
+            });
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter_text)
+                .hint_text("Find a window or app")
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(10, 8)),
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding.x = 8.;
+            ui.selectable_value(&mut self.source_tab, SourceTab::All, "All");
+            ui.selectable_value(&mut self.source_tab, SourceTab::Windows, "Windows");
+            ui.selectable_value(&mut self.source_tab, SourceTab::Monitors, "Displays");
+        });
+        ui.add_space(3.);
+        let query = self.filter_text.trim().to_lowercase();
+        let mut toggle = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut count = 0;
+                for src in &self.available_sources {
+                    let display = src.kind == SourceKind::Monitor;
+                    if (display && self.source_tab == SourceTab::Windows)
+                        || (!display && self.source_tab == SourceTab::Monitors)
+                        || !(src.title.to_lowercase().contains(&query)
+                            || src.detail.to_lowercase().contains(&query))
+                    {
+                        continue;
+                    }
+                    count += 1;
+                    let selected = self.is_source_selected(src);
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 56.),
+                        egui::Sense::click(),
+                    );
+                    let response = response
+                        .on_hover_text(format!("{}\n{}", src.title, src.detail))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if selected || response.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            7,
+                            if selected {
+                                Color32::from_rgb(42, 69, 68)
+                            } else {
+                                Color32::from_rgb(43, 51, 64)
+                            },
+                        );
+                    }
+                    let color = if selected { MINT } else { SOFT };
+                    let inner = rect.shrink2(egui::vec2(8., 0.));
+                    let mut row = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    source_icon(&mut row, display, color);
+                    row.allocate_ui_with_layout(
+                        egui::vec2((inner.width() - 65.).max(40.), 38.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&src.title).size(14.).color(Color32::WHITE),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                            ui.add(
+                                egui::Label::new(RichText::new(&src.detail).size(12.).color(SOFT))
+                                    .truncate()
+                                    .selectable(false),
+                            );
+                        },
+                    );
+                    let center = inner.right_center() - egui::vec2(9., 0.);
+                    let stroke = Stroke::new(1.6, color);
+                    let p = row.painter();
+                    if selected {
+                        p.line_segment(
+                            [center + egui::vec2(-6., 0.), center + egui::vec2(-2., 4.)],
+                            stroke,
+                        );
+                        p.line_segment(
+                            [center + egui::vec2(-2., 4.), center + egui::vec2(6., -5.)],
+                            stroke,
+                        );
                     } else {
-                        egui::Button::new(RichText::new("+ Add").size(11.5))
-                    };
-
-                    if ui.add(btn).clicked() {
-                        if active {
-                            self.remove_matching_source(src);
-                        } else {
-                            self.add_available_source(src);
+                        for d in [egui::vec2(6., 0.), egui::vec2(0., 6.)] {
+                            p.line_segment([center - d, center + d], stroke);
                         }
                     }
-
-                    if let Some(dims) = dims_opt {
-                        ui.label(
-                            RichText::new(dims)
-                                .size(11.0)
-                                .color(Color32::from_rgb(139, 148, 158)),
-                        );
-                    } else if src.kind == SourceKind::Monitor {
-                        ui.label(
-                            RichText::new(&src.detail)
-                                .size(11.0)
-                                .color(Color32::from_rgb(139, 148, 158)),
-                        );
+                    if response.clicked() {
+                        toggle = Some((src.clone(), selected));
                     }
-
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let title_resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(&src.title)
-                                    .size(13.0)
-                                    .color(Color32::from_rgb(230, 237, 243)),
-                            )
-                            .truncate(),
-                        );
-                        title_resp.on_hover_text(format!("{}\n{}", src.title, src.detail));
-                    });
-                });
+                }
+                if count == 0 {
+                    let text = if cfg!(target_os = "linux") {
+                        "Choose the actual sources when streaming starts."
+                    } else {
+                        "No matching sources"
+                    };
+                    ui.label(RichText::new(text).color(SOFT));
+                }
             });
+        if let Some((source, selected)) = toggle {
+            if selected {
+                self.remove_matching_source(&source);
+            } else {
+                self.add_available_source(&source);
+            }
+        }
+    }
+
+    fn selected_rows(&mut self, ui: &mut egui::Ui) {
+        if self.selected.is_empty() {
+            empty_stage(ui);
+            return;
+        }
+        let mut remove = None;
+        let mut swap = None;
+        let n = self.selected.len();
+        for (idx, src) in self.selected.iter_mut().enumerate() {
+            ui.push_id(idx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1., LINE))
+                    .corner_radius(8)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            source_icon(
+                                ui,
+                                matches!(src.target, CaptureTarget::MonitorIndex(_)),
+                                BLUE,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().button_padding.x = 8.;
+                                    if ui.button("Remove").clicked() {
+                                        remove = Some(idx);
+                                    }
+                                    if idx + 1 < n && ui.button("Down").clicked() {
+                                        swap = Some((idx, idx + 1));
+                                    }
+                                    if idx > 0 && ui.button("Up").clicked() {
+                                        swap = Some((idx, idx - 1));
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&src.label).strong(),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(format!(
+                                                "{}\n{}",
+                                                src.label, src.detail
+                                            ));
+                                        },
+                                    );
+                                },
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Crop");
+                            egui::ComboBox::from_id_salt("crop")
+                                .selected_text(src.crop_preset.label())
+                                .width(142.)
+                                .show_ui(ui, |ui| {
+                                    for option in [
+                                        CropPreset::Full,
+                                        CropPreset::DiscordRightChat,
+                                        CropPreset::LeftThird,
+                                        CropPreset::TopHalf,
+                                        CropPreset::BottomHalf,
+                                        CropPreset::Custom,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut src.crop_preset,
+                                                option,
+                                                option.label(),
+                                            )
+                                            .changed()
+                                            && let Some(crop) = option.spec_str()
+                                        {
+                                            src.crop_text = crop.to_string();
+                                        }
+                                    }
+                                });
+                            if src.crop_preset == CropPreset::Custom {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut src.crop_text)
+                                        .desired_width(142.)
+                                        .hint_text("x,y,width,height"),
+                                );
+                            }
+                            #[cfg(target_os = "windows")]
+                            if src.is_window() {
+                                keep_control(ui, &mut src.keep_visible);
+                            }
+                        });
+                    });
+            });
+        }
+        if let Some(idx) = remove {
+            self.selected.remove(idx);
+        }
+        if let Some((a, b)) = swap {
+            self.selected.swap(a, b);
+        }
+        if n > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Layout");
+                choice(ui, &mut self.layout, LayoutMode::Stack, "Stack");
+                choice(ui, &mut self.layout, LayoutMode::Side, "Side by side");
+                choice(ui, &mut self.layout, LayoutMode::Grid, "Grid");
+                if ui.button("Clear all").clicked() {
+                    self.selected.clear();
+                }
+            });
+        }
+    }
+
+    fn video(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_os = "windows")]
+        if self.selected.iter().any(|src| src.keep_visible) {
+            ui.label(RichText::new("Use Alt+Tab or the taskbar to bring a window back. When you switch away, only a small corner stays visible.").color(MUTED).size(13.));
+        }
+        ui.add_space(12.);
+        ui.label(heading("Video", 19.));
+        ui.separator();
+        egui::Grid::new("video")
+            .num_columns(2)
+            .min_col_width(100.)
+            .spacing([18., 11.])
+            .show(ui, |ui| {
+                ui.label("Format");
+                ui.horizontal(|ui| {
+                    if choice(ui, &mut self.codec, GuiCodec::Jpeg, "JPEG") {
+                        self.tls = false;
+                    }
+                    #[cfg(any(target_os = "windows", feature = "h264"))]
+                    if choice(ui, &mut self.codec, GuiCodec::H264, "H.264") {
+                        self.tls = true;
+                    }
+                    ui.label(
+                        RichText::new(if self.codec == GuiCodec::Jpeg {
+                            "Easy setup"
+                        } else {
+                            "Requires HTTPS"
+                        })
+                        .size(12.)
+                        .color(MUTED),
+                    );
+                });
+                ui.end_row();
+                ui.label("Max width");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding.x = 10.;
+                    for (width, name) in [(720, "720"), (960, "960"), (1280, "1280"), (0, "Native")]
+                    {
+                        choice(ui, &mut self.max_width, width, name);
+                    }
+                    if ![720, 960, 1280, 0].contains(&self.max_width) {
+                        ui.label(format!("{} px", self.max_width));
+                    }
+                });
+                ui.end_row();
+                ui.label("Frame rate");
+                ui.horizontal(|ui| {
+                    for fps in [15, 30, 60] {
+                        choice(ui, &mut self.fps, fps, &fps.to_string());
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut self.fps)
+                            .range(1..=120)
+                            .suffix(" fps"),
+                    );
+                });
+                ui.end_row();
+                if self.codec == GuiCodec::Jpeg {
+                    ui.label("Quality");
+                    ui.add(
+                        egui::Slider::new(&mut self.quality, 1..=100)
+                            .trailing_fill(true)
+                            .suffix("%"),
+                    );
+                } else {
+                    ui.label("Bitrate");
+                    ui.add(
+                        egui::Slider::new(&mut self.bitrate_kbps, 200..=16000)
+                            .trailing_fill(true)
+                            .suffix(" kbps"),
+                    );
+                }
+                ui.end_row();
+            });
+        ui.add_space(5.);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Port");
+            ui.add(egui::DragValue::new(&mut self.port).range(1024..=65535));
+            ui.add_enabled(
+                self.codec == GuiCodec::Jpeg,
+                egui::Checkbox::new(&mut self.tls, "HTTPS"),
+            );
+            ui.label(
+                RichText::new(if self.tls {
+                    "Local certificate"
+                } else {
+                    "Unencrypted • use trusted Wi-Fi"
+                })
+                .size(12.)
+                .color(MUTED),
+            );
+        });
+    }
+    fn connection(&mut self, ui: &mut egui::Ui) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let viewers = session.viewer_count();
+        let base = session.lan_url.split("/#").next().unwrap();
+        let mut next_qr = None;
+        let setup = self.show_ca_qr;
+        let url = if setup {
+            format!("{base}/trust")
+        } else {
+            session.lan_url.clone()
+        };
+        ui.label(heading(
+            if setup {
+                "Set up HTTPS"
+            } else {
+                "Connect a device"
+            },
+            28.,
+        ));
+        ui.label(
+            RichText::new(if setup {
+                "Scan to install the local certificate, then switch back to the stream QR."
+            } else {
+                "Scan on the same Wi-Fi. Anyone with this link can watch until you stop."
+            })
+            .color(MUTED),
+        );
+        ui.add_space(10.);
+        ui.vertical_centered(|ui| {
+            if let Some(tex) = &self.qr_texture {
+                let modules = tex.resolution()[0] as f32;
+                let side = modules * (242. / modules).floor();
+                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(side)));
+            }
+            ui.monospace(base);
+            ui.add_space(4.);
+            let copy = if setup {
+                "Copy setup link"
+            } else {
+                "Copy stream link"
+            };
+            if ui.button(copy).clicked() {
+                ui.ctx().copy_text(url);
+                self.status_note = Some("Link copied".into());
+            }
+            if ui.link("Open viewer on this PC").clicked() {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(&session.local_url));
+            }
+            if session.tls
+                && ui
+                    .link(if setup {
+                        "Show stream QR"
+                    } else {
+                        "Set up phone certificate"
+                    })
+                    .clicked()
+            {
+                self.show_ca_qr = !setup;
+                let new_url = if setup {
+                    session.lan_url.clone()
+                } else {
+                    format!("{base}/trust")
+                };
+                next_qr = Some(new_url);
+            }
+        });
+        if let Some(url) = next_qr {
+            self.load_qr_for_url(ui.ctx(), &url);
+        }
+        ui.add_space(8.);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{} connected", viewers)).strong());
+            ui.label(
+                RichText::new(format!(
+                    "{}   /   {} fps target   /   {}",
+                    self.codec.label(),
+                    self.fps,
+                    if self.tls { "HTTPS" } else { "HTTP" }
+                ))
+                .color(MUTED),
+            );
         });
     }
 
     #[cfg(target_os = "windows")]
-    fn draw_occlusion_settings_card(&mut self, ui: &mut egui::Ui) {
-        let st = self.occlusion_status.clone();
-        let ready = st.is_fully_configured();
-        let browsers_ok = st.chrome_policy_active && st.edge_policy_active;
-
-        card_frame(ready).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Prevent Browser / Discord Background Pause")
-                        .size(14.0)
-                        .strong(),
-                );
-                if browsers_ok {
-                    tag_pill(ui, "CHROME/EDGE OK", live_tag_colors());
-                } else {
-                    tag_pill(ui, "BROWSER NEEDS SETUP", crop_tag_colors());
-                }
-                if st.discord_exe.is_some() {
-                    let badge = format!(
-                        "DISCORD {}/{}",
-                        st.discord_shortcuts_patched, st.discord_shortcuts_total
-                    );
-                    let colors = if st.discord_shortcuts_total > 0
-                        && st.discord_shortcuts_patched == st.discord_shortcuts_total
-                    {
-                        live_tag_colors()
-                    } else {
-                        crop_tag_colors()
-                    };
-                    tag_pill(ui, &badge, colors);
-                }
-            });
-
-            ui.add_space(3.0);
-            ui.label(
-                RichText::new(
-                    "Sets HKCU Chrome/Edge policy (no admin) and adds anti-occlusion flags to Discord shortcuts so streams don't pause behind fullscreen windows.",
-                )
-                .weak()
-                .size(11.5),
-            );
-            ui.add_space(6.0);
-
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button("Prevent Browser/Discord Background Pause")
-                    .clicked()
-                {
-                    match crate::occlusion::prevent_background_pause(false) {
-                        Ok(msg) => {
-                            self.occlusion_status = crate::occlusion::inspect_status();
-                            self.error_msg = None;
-                            self.status_note = Some(format!(
-                                "{msg} Restart open Chrome/Edge/Discord windows if already running."
-                            ));
-                        }
-                        Err(err) => {
-                            self.error_msg = Some(format!("Setup failed: {err:#}"));
-                        }
+    fn previous_settings(&mut self, ui: &mut egui::Ui) {
+        if self.legacy.is_empty() {
+            return;
+        }
+        ui.collapsing("Earlier browser settings", |ui| {
+            ui.label("Only remove these policies if you enabled them in an earlier beamsen version. Previous values were never saved.");
+            for (browser, key) in self.legacy.clone() {
+                if ui.button(format!("Remove {browser} background-pause policies")).clicked() {
+                    match crate::occlusion::remove_legacy_pair(key) {
+                        Ok(()) => self.status_note = Some(format!("Restart {browser} to apply")),
+                        Err(error) => self.error_msg = Some(format!("{error:#}")),
                     }
+                    self.legacy = crate::occlusion::legacy_policies();
                 }
-
-                if st.discord_exe.is_some()
-                    && ui
-                        .button("Apply & Relaunch Discord")
-                        .on_hover_text("Closes Discord (drops any active call) and restarts it with anti-pause flags")
-                        .clicked()
-                {
-                    match crate::occlusion::prevent_background_pause(true) {
-                        Ok(msg) => {
-                            self.occlusion_status = crate::occlusion::inspect_status();
-                            self.error_msg = None;
-                            self.status_note = Some(msg);
-                        }
-                        Err(err) => {
-                            self.error_msg = Some(format!("Relaunch failed: {err:#}"));
-                        }
-                    }
-                }
-
-                if (st.chrome_policy_active || st.edge_policy_active)
-                    && ui.small_button("Revert Browser Policy").clicked()
-                {
-                    match crate::occlusion::revert_browser_policies() {
-                        Ok(()) => {
-                            self.occlusion_status = crate::occlusion::inspect_status();
-                            self.error_msg = None;
-                            self.status_note = Some(
-                                "Removed Chrome/Edge HKCU background occlusion policy.".into(),
-                            );
-                        }
-                        Err(err) => {
-                            self.error_msg = Some(format!("Failed to revert policy: {err:#}"));
-                        }
-                    }
-                }
-            });
+            }
         });
     }
+
+    fn presets(&mut self, ctx: &egui::Context) {
+        let mut show = self.show_presets;
+        let mut close = false;
+        egui::Window::new("Presets")
+            .open(&mut show)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(310.);
+                if !self.preset_names.is_empty() {
+                    ui.label("Load a saved setup");
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("preset")
+                            .width(222.)
+                            .selected_text(&self.selected_preset)
+                            .show_ui(ui, |ui| {
+                                for name in &self.preset_names {
+                                    ui.selectable_value(
+                                        &mut self.selected_preset,
+                                        name.clone(),
+                                        name,
+                                    );
+                                }
+                            });
+                        if ui.button("Load").clicked() {
+                            self.load_selected_preset();
+                            close = true;
+                        }
+                    });
+                    ui.separator();
+                }
+                ui.label("Save current setup");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.save_preset_name)
+                            .desired_width(212.)
+                            .hint_text("Preset name"),
+                    );
+                    if ui.button("Save").clicked() {
+                        self.save_current_preset();
+                        close = true;
+                    }
+                });
+            });
+        self.show_presets = show && !close;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn keep_control(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
+    ui.checkbox(enabled, "Keep video active")
+        .on_hover_text("Switch to this window to use it normally. When you switch away, a 28 px corner stays visible to keep video playing.")
+        .changed()
 }
 
 impl eframe::App for BeamsenApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Some(session) = &self.session {
-            if session.is_finished() {
-                self.stop_stream();
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(500));
-            }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(RunningSession::is_finished)
+        {
+            self.stop_stream();
         }
+        let live = self.session.is_some();
+        if live {
+            ui.ctx().request_repaint_after(Duration::from_millis(300));
+        }
+        let left = (ui.available_width() * 0.34).clamp(284., 408.);
+        egui::Panel::left("sources")
+            .exact_size(left)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(NIGHT)
+                    .inner_margin(Margin::symmetric(20, 24)),
+            )
+            .show(ui, |ui| self.library(ui));
 
-        let is_live = self.session.is_some();
-
-        egui::Panel::top("beamsen_header").show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("beamsen")
-                        .size(19.0)
-                        .strong()
-                        .color(Color32::from_rgb(240, 246, 252)),
-                );
-                if is_live {
-                    tag_pill(ui, "STREAMING", live_tag_colors());
-                } else {
-                    tag_pill(ui, "LAN READY", neutral_tag_colors());
-                }
-                tag_pill(
-                    ui,
-                    if self.codec == GuiCodec::Jpeg {
-                        "JPEG"
-                    } else {
-                        "H.264"
-                    },
-                    window_tag_colors("chrome"),
-                );
-                if self.tls {
-                    tag_pill(ui, "HTTPS", tls_tag_colors());
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(!is_live, |ui| {
-                        if ui.button("Save").clicked() {
-                            self.save_current_preset();
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.save_preset_name)
-                                .hint_text("Save preset as...")
-                                .desired_width(120.0),
-                        );
-
-                        if !self.preset_names.is_empty() {
-                            if ui.button("Load").clicked() {
-                                self.load_selected_preset();
-                            }
-                            egui::ComboBox::from_id_salt("preset_select")
-                                .width(135.0)
-                                .selected_text(if self.selected_preset.is_empty() {
-                                    "Presets"
-                                } else {
-                                    &self.selected_preset
-                                })
-                                .show_ui(ui, |ui| {
-                                    for name in &self.preset_names {
-                                        ui.selectable_value(
-                                            &mut self.selected_preset,
-                                            name.clone(),
-                                            name,
-                                        );
-                                    }
-                                });
-                        }
-                    });
-                });
-            });
-            ui.add_space(6.0);
-        });
-
-        egui::Panel::left("beamsen_sources")
-            .default_size(440.0)
-            .min_size(340.0)
+        egui::Panel::bottom("action")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .stroke(Stroke::new(1., LINE))
+                    .inner_margin(Margin::symmetric(26, 16)),
+            )
             .show(ui, |ui| {
-                ui.add_space(6.0);
-                let monitor_count = self
-                    .available_sources
-                    .iter()
-                    .filter(|s| s.kind == SourceKind::Monitor)
-                    .count();
-                let window_count = self
-                    .available_sources
-                    .iter()
-                    .filter(|s| s.kind == SourceKind::Window)
-                    .count();
-
+                if let Some(error) = &self.error_msg {
+                    ui.colored_label(RED, error);
+                }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Sources").size(15.0).strong());
-                    ui.selectable_value(
-                        &mut self.source_tab,
-                        SourceTab::All,
-                        format!("All ({})", monitor_count + window_count),
-                    );
-                    ui.selectable_value(
-                        &mut self.source_tab,
-                        SourceTab::Windows,
-                        format!("Windows ({window_count})"),
-                    );
-                    ui.selectable_value(
-                        &mut self.source_tab,
-                        SourceTab::Monitors,
-                        format!("Displays ({monitor_count})"),
-                    );
-
+                    let count = self.selected.len();
+                    let caption = if let Some(note) = &self.status_note {
+                        note.clone()
+                    } else if live {
+                        "Streaming".into()
+                    } else if count == 0 {
+                        if cfg!(target_os = "linux") {
+                            "Desktop picker".into()
+                        } else {
+                            "No sources selected".into()
+                        }
+                    } else {
+                        format!("{count} source{}", if count == 1 { "" } else { "s" })
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if live {
+                            "Stop streaming"
+                        } else {
+                            "Start streaming"
+                        };
+                        let button = egui::Button::new(heading(label, 16.).color(Color32::WHITE))
+                            .fill(if live { RED } else { BLUE })
+                            .min_size(egui::vec2(172., 44.))
+                            .corner_radius(8);
                         if ui
-                            .add_enabled(!is_live, egui::Button::new("Refresh"))
+                            .add_enabled(live || count > 0 || cfg!(target_os = "linux"), button)
                             .clicked()
                         {
-                            self.refresh_sources();
-                        }
-                    });
-                });
-
-                ui.horizontal(|ui| {
-                    let search_w = if self.filter_text.is_empty() {
-                        ui.available_width()
-                    } else {
-                        (ui.available_width() - 34.0).max(80.0)
-                    };
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.filter_text)
-                            .hint_text("Search window title or app (e.g. Discord, Chrome)...")
-                            .desired_width(search_w),
-                    );
-                    if !self.filter_text.is_empty() && ui.small_button("x").clicked() {
-                        self.filter_text.clear();
-                    }
-                });
-                ui.add_space(4.0);
-
-                let needle = self.filter_text.trim().to_lowercase();
-                let available = self.available_sources.clone();
-                let matches_filter = |src: &CaptureSourceInfo| {
-                    needle.is_empty()
-                        || src.title.to_lowercase().contains(&needle)
-                        || src.detail.to_lowercase().contains(&needle)
-                };
-
-                ui.add_enabled_ui(!is_live, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("available_sources_scroll")
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            if cfg!(target_os = "linux")
-                                && ui.button("+ Use Native Desktop Portal Picker").clicked()
-                            {
-                                self.selected.push(SelectedSource {
-                                    label: "Desktop Portal Picker".into(),
-                                    kind_badge: "Portal".into(),
-                                    detail: "Wayland / X11".into(),
-                                    target: CaptureTarget::Portal,
-                                    crop_preset: CropPreset::Full,
-                                    crop_text: String::new(),
-                                });
-                            }
-
-                            let show_monitors = self.source_tab != SourceTab::Windows;
-                            let show_windows = self.source_tab != SourceTab::Monitors;
-
-                            if show_monitors {
-                                let monitors: Vec<_> = available
-                                    .iter()
-                                    .filter(|s| s.kind == SourceKind::Monitor && matches_filter(s))
-                                    .collect();
-                                if !monitors.is_empty() {
-                                    if self.source_tab == SourceTab::All {
-                                        ui.label(
-                                            RichText::new("DISPLAYS")
-                                                .size(10.5)
-                                                .strong()
-                                                .color(Color32::from_rgb(125, 133, 144)),
-                                        );
-                                    }
-                                    for src in monitors {
-                                        self.draw_available_source_row(ui, src);
-                                    }
-                                }
-                            }
-
-                            if show_windows {
-                                let windows: Vec<_> = available
-                                    .iter()
-                                    .filter(|s| s.kind == SourceKind::Window && matches_filter(s))
-                                    .collect();
-                                if !windows.is_empty() {
-                                    if self.source_tab == SourceTab::All {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new("APPLICATION WINDOWS")
-                                                .size(10.5)
-                                                .strong()
-                                                .color(Color32::from_rgb(125, 133, 144)),
-                                        );
-                                    }
-                                    for src in windows {
-                                        self.draw_available_source_row(ui, src);
-                                    }
-                                }
-                            }
-                        });
-                });
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Selected Stream Pipeline").size(14.0).strong());
-                    tag_pill(
-                        ui,
-                        &format!("{}", self.selected.len()),
-                        if self.selected.is_empty() {
-                            neutral_tag_colors()
-                        } else {
-                            live_tag_colors()
-                        },
-                    );
-                    if !self.selected.is_empty() && !is_live {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Clear all").clicked() {
-                                self.selected.clear();
-                            }
-                        });
-                    }
-                });
-                ui.add_space(4.0);
-
-                ui.add_enabled_ui(!is_live, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("selected_sources_scroll")
-                        .show(ui, |ui| {
-                            if self.selected.is_empty() {
-                                card_frame(false).show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(
-                                        RichText::new(
-                                            "Click '+ Add' on any window or display above to add it here.",
-                                        )
-                                        .weak(),
-                                    );
-                                });
-                                return;
-                            }
-
-                            let mut remove_idx: Option<usize> = None;
-                            let mut swap_idx: Option<(usize, usize)> = None;
-                            let total = self.selected.len();
-
-                            for (idx, item) in self.selected.iter_mut().enumerate() {
-                                let is_monitor =
-                                    matches!(item.target, CaptureTarget::MonitorIndex(_));
-                                let badge_colors = if is_monitor {
-                                    monitor_tag_colors()
-                                } else {
-                                    window_tag_colors(&format!("{} {}", item.label, item.detail))
-                                };
-                                let crop_badge = item.active_crop_str().map(str::to_string);
-
-                                card_frame(true).show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        tag_pill(ui, &format!("#{}", idx + 1), neutral_tag_colors());
-                                        tag_pill(ui, &item.kind_badge, badge_colors);
-                                        if let Some(crop_text) = &crop_badge {
-                                            tag_pill(ui, crop_text, crop_tag_colors());
-                                        }
-
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui.small_button("x").clicked() {
-                                                    remove_idx = Some(idx);
-                                                }
-                                                if idx + 1 < total
-                                                    && ui.small_button("v").clicked()
-                                                {
-                                                    swap_idx = Some((idx, idx + 1));
-                                                }
-                                                if idx > 0 && ui.small_button("^").clicked() {
-                                                    swap_idx = Some((idx - 1, idx));
-                                                }
-                                                ui.with_layout(
-                                                    egui::Layout::left_to_right(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(&item.label).strong(),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                    },
-                                                );
-                                            },
-                                        );
-                                    });
-
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("Crop").size(12.0).weak());
-                                        egui::ComboBox::from_id_salt(("crop_preset", idx))
-                                            .selected_text(item.crop_preset.label())
-                                            .show_ui(ui, |ui| {
-                                                for p in [
-                                                    CropPreset::Full,
-                                                    CropPreset::DiscordRightChat,
-                                                    CropPreset::LeftThird,
-                                                    CropPreset::TopHalf,
-                                                    CropPreset::BottomHalf,
-                                                    CropPreset::Custom,
-                                                ] {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut item.crop_preset,
-                                                            p,
-                                                            p.label(),
-                                                        )
-                                                        .changed()
-                                                        && let Some(s) = p.spec_str()
-                                                    {
-                                                        item.crop_text = s.to_string();
-                                                    }
-                                                }
-                                            });
-                                        if item.crop_preset == CropPreset::Custom {
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut item.crop_text)
-                                                    .hint_text("x,y,w,h")
-                                                    .desired_width(130.0),
-                                            );
-                                        }
-                                    });
-                                });
-                            }
-
-                            if let Some((a, b)) = swap_idx {
-                                self.selected.swap(a, b);
-                            }
-                            if let Some(idx) = remove_idx {
-                                self.selected.remove(idx);
-                            }
-                        });
-                });
-            });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("central_settings_scroll")
-                .show(ui, |ui| {
-                    ui.add_space(6.0);
-
-                    card_frame(false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("Video & Layout").size(14.5).strong());
-                ui.add_space(6.0);
-
-                ui.add_enabled_ui(!is_live, |ui| {
-                    egui::Grid::new("stream_settings_grid")
-                        .num_columns(2)
-                        .spacing([14.0, 9.0])
-                        .show(ui, |ui| {
-                            ui.label("Multi-source layout");
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut self.layout, LayoutMode::Stack, "Stack");
-                                ui.selectable_value(&mut self.layout, LayoutMode::Side, "Side");
-                                ui.selectable_value(&mut self.layout, LayoutMode::Grid, "Grid");
-                            });
-                            ui.end_row();
-
-                            ui.label("Codec");
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.codec,
-                                        GuiCodec::Jpeg,
-                                        GuiCodec::Jpeg.label(),
-                                    )
-                                    .changed()
-                                {
-                                    self.tls = false;
-                                }
-                                #[cfg(any(target_os = "windows", feature = "h264"))]
-                                if ui
-                                    .selectable_value(
-                                        &mut self.codec,
-                                        GuiCodec::H264,
-                                        GuiCodec::H264.label(),
-                                    )
-                                    .changed()
-                                {
-                                    self.tls = true;
-                                }
-                            });
-                            ui.end_row();
-
-                            ui.label("Frame rate (FPS)");
-                            ui.horizontal(|ui| {
-                                for preset_fps in [15u32, 30, 60] {
-                                    ui.selectable_value(
-                                        &mut self.fps,
-                                        preset_fps,
-                                        format!("{preset_fps}"),
-                                    );
-                                }
-                                ui.add(egui::Slider::new(&mut self.fps, 5..=60).show_value(true));
-                            });
-                            ui.end_row();
-
-                            ui.label("Max width");
-                            ui.horizontal(|ui| {
-                                for (w, lbl) in [
-                                    (720u32, "720p"),
-                                    (960, "960"),
-                                    (1280, "1280"),
-                                    (0, "Native"),
-                                ] {
-                                    ui.selectable_value(&mut self.max_width, w, lbl);
-                                }
-                            });
-                            ui.end_row();
-
-                            if self.codec == GuiCodec::Jpeg {
-                                ui.label("JPEG quality");
-                                ui.add(egui::Slider::new(&mut self.quality, 20..=95));
-                                ui.end_row();
+                            self.status_note = None;
+                            if live {
+                                self.stop_stream();
                             } else {
-                                ui.label("H.264 bitrate (kbps)");
-                                ui.add(egui::Slider::new(&mut self.bitrate_kbps, 500..=8000));
-                                ui.end_row();
+                                self.start_stream(ui.ctx());
                             }
-
-                            ui.label("Port & security");
-                            ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut self.port).range(1024..=65535));
-                                ui.checkbox(&mut self.tls, "Auto-HTTPS (--tls)");
-                            });
-                            ui.end_row();
+                            ui.ctx().request_repaint();
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.), egui::Sense::hover());
+                            ui.painter().circle_filled(
+                                r.center(),
+                                4.,
+                                if live {
+                                    Color32::from_rgb(26, 143, 96)
+                                } else {
+                                    MUTED
+                                },
+                            );
+                            ui.add(
+                                egui::Label::new(RichText::new(caption).color(MUTED)).truncate(),
+                            );
                         });
+                    });
                 });
             });
 
-            #[cfg(target_os = "windows")]
-            if !is_live {
-                ui.add_space(8.0);
-                self.draw_occlusion_settings_card(ui);
-            }
-
-            ui.add_space(10.0);
-            if is_live {
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 40.0],
-                        egui::Button::new(
-                            RichText::new("Stop Streaming")
-                                .strong()
-                                .size(15.0)
-                                .color(Color32::WHITE),
-                        )
-                        .fill(Color32::from_rgb(172, 46, 54)),
-                    )
-                    .clicked()
-                {
-                    self.stop_stream();
-                }
-            } else if ui
-                .add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::Button::new(
-                        RichText::new("Start Streaming")
-                            .strong()
-                            .size(15.0)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(35, 134, 80)),
-                )
-                .clicked()
-            {
-                self.start_stream(ui.ctx());
-            }
-
-            if let Some(err) = &self.error_msg {
-                ui.add_space(8.0);
-                card_frame(false).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.colored_label(Color32::from_rgb(248, 113, 113), err);
-                });
-            }
-            if let Some(note) = &self.status_note {
-                ui.add_space(6.0);
-                ui.colored_label(Color32::from_rgb(147, 197, 253), note);
-            }
-
-            let live_info = self
-                .session
-                .as_ref()
-                .map(|s| (s.viewer_count(), s.lan_url.clone(), s.local_url.clone(), s.tls));
-
-            if let Some((viewers, lan_url, local_url, tls)) = live_info {
-                let active_qr_url = if tls && self.show_ca_qr {
-                    format!("{lan_url}/trust")
-                } else {
-                    lan_url.clone()
-                };
-
-                ui.add_space(10.0);
-                card_frame(true).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-
-                    ui.horizontal(|ui| {
-                        tag_pill(ui, "LIVE", live_tag_colors());
-                        tag_pill(
-                            ui,
-                            &format!(
-                                "{} VIEWER{}",
-                                viewers,
-                                if viewers == 1 { "" } else { "S" }
-                            ),
-                            neutral_tag_colors(),
-                        );
-                        tag_pill(ui, &format!("{} FPS", self.fps), neutral_tag_colors());
-                        if tls {
-                            tag_pill(ui, "LOCAL CA HTTPS", tls_tag_colors());
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(Margin::symmetric(28, 24)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if self.session.is_some() {
+                            self.connection(ui);
+                            return;
                         }
-                    });
-                    ui.add_space(10.0);
-
-                    ui.horizontal(|ui| {
-                        if let Some(tex) = &self.qr_texture {
-                            egui::Frame::new()
-                                .fill(Color32::WHITE)
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::same(6))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Image::new(tex)
-                                            .fit_to_exact_size(Vec2::new(178.0, 178.0)),
-                                    );
-                                });
-                        }
-                        ui.add_space(12.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(if tls && self.show_ca_qr {
-                                    "Scan to install Root CA on phone (/trust)"
-                                } else {
-                                    "Scan on your phone (same Wi-Fi)"
-                                })
-                                .strong(),
-                            );
-                            ui.add_space(4.0);
-                            ui.monospace(&active_qr_url);
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Copy URL").clicked() {
-                                    ui.ctx().copy_text(active_qr_url.clone());
-                                    self.status_note = Some("Copied URL to clipboard.".into());
-                                }
-                                if ui.button("Open Local").clicked() {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&local_url));
-                                }
-                                if tls {
-                                    let ca_btn_label = if self.show_ca_qr {
-                                        "Stream QR"
-                                    } else {
-                                        "Phone CA Setup QR"
-                                    };
-                                    if ui.button(ca_btn_label).clicked() {
-                                        self.show_ca_qr = !self.show_ca_qr;
-                                        let next_url = if self.show_ca_qr {
-                                            format!("{lan_url}/trust")
-                                        } else {
-                                            lan_url.clone()
-                                        };
-                                        self.load_qr_for_url(ui.ctx(), &next_url);
+                        ui.horizontal(|ui| {
+                            ui.label(heading("Stream setup", 28.));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Presets").clicked() {
+                                        self.refresh_presets();
+                                        self.show_presets = true;
                                     }
-                                }
-                            });
-                            if tls {
-                                ui.add_space(8.0);
-                                let hint = if self.show_ca_qr {
-                                    "Download beamsen-ca.crt -> trust it once in Phone Settings -> then switch back to Stream QR."
-                                } else {
-                                    "First time on this phone? Tap 'Phone CA Setup QR' to install & trust the Local CA once (removes HTTPS warnings)."
-                                };
-                                ui.label(RichText::new(hint).weak().size(11.5));
-                            }
+                                },
+                            );
                         });
+                        ui.add_space(10.);
+                        self.selected_rows(ui);
+                        self.video(ui);
+                        #[cfg(target_os = "windows")]
+                        self.previous_settings(ui);
                     });
-                });
-            }
-                });
-        });
+            });
+        if self.show_presets && self.session.is_none() {
+            self.presets(ui.ctx());
+        }
     }
 }

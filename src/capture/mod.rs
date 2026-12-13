@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use anyhow::Result;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::compose::SourceSpec;
 
@@ -67,7 +67,7 @@ pub struct FrameHub {
     notify: Notify,
     total_sources: usize,
     closed_sources: AtomicUsize,
-    force_closed: AtomicBool,
+    closed: watch::Sender<bool>,
     active_viewers: AtomicUsize,
 }
 
@@ -82,7 +82,7 @@ impl FrameHub {
             notify: Notify::new(),
             total_sources,
             closed_sources: AtomicUsize::new(0),
-            force_closed: AtomicBool::new(false),
+            closed: watch::Sender::new(false),
             active_viewers: AtomicUsize::new(0),
         })
     }
@@ -133,14 +133,16 @@ impl FrameHub {
     }
 
     pub fn close_all(&self) {
-        self.force_closed.store(true, Ordering::SeqCst);
+        self.closed.send_replace(true);
         self.notify.notify_waiters();
     }
 
     pub fn is_closed(&self) -> bool {
-        self.force_closed.load(Ordering::SeqCst)
-            || (self.total_sources > 0
-                && self.closed_sources.load(Ordering::SeqCst) >= self.total_sources)
+        *self.closed.borrow()
+    }
+
+    pub async fn closed(&self) {
+        let _ = self.closed.subscribe().wait_for(|closed| *closed).await;
     }
 
     /// Wait until at least one slot has a new frame (or all sources close),
@@ -148,6 +150,9 @@ impl FrameHub {
     pub async fn recv_updates(&self, cached: &mut [Option<RawFrame>]) -> bool {
         loop {
             let notified = self.notify.notified();
+            if self.is_closed() {
+                return false;
+            }
             let mut got_any = false;
             for (i, slot) in self.slots.iter().enumerate() {
                 if let Ok(mut guard) = slot.lock()
@@ -213,9 +218,17 @@ impl SourceSink {
 
     pub fn close(&self) {
         if !self.closed.swap(true, Ordering::SeqCst) {
-            self.hub.closed_sources.fetch_add(1, Ordering::SeqCst);
-            self.hub.notify.notify_waiters();
+            let count = self.hub.closed_sources.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == self.hub.total_sources {
+                self.hub.close_all();
+            }
         }
+    }
+}
+
+impl Drop for SourceSink {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -230,11 +243,20 @@ pub struct CaptureHandle {
 }
 
 impl CaptureHandle {
+    #[cfg(target_os = "windows")]
+    pub fn window(&self, index: usize) -> Option<isize> {
+        self.inner.get(index)?.window
+    }
+
     /// Stop all capture sessions gracefully.
     pub fn stop(mut self) -> Result<()> {
         #[cfg(target_os = "windows")]
-        for handle in self.inner.drain(..) {
-            handle.stop()?;
+        {
+            let mut result = Ok(());
+            for handle in self.inner.drain(..) {
+                result = result.and(handle.stop());
+            }
+            result?;
         }
         #[cfg(target_os = "linux")]
         if let Some(handle) = self.inner.take() {

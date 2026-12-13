@@ -11,19 +11,22 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform,
     MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput, METransformNeedInput,
     MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdown, MFStartup,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
-    MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    eAVEncH264VProfile_Base, eAVEncH264VProfile_Main,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
+    MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, eAVEncH264VProfile_Base, eAVEncH264VProfile_Main,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
-use windows::Win32::System::Variant::{VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4};
+use windows::Win32::System::Com::{
+    COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::System::Variant::{
+    VARENUM, VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
+};
 use windows::core::{GUID, Interface};
 
 struct ComMtaThreadGuard(bool);
@@ -104,6 +107,7 @@ pub struct MfH264Encoder {
     frame_index: u64,
     frame_duration_100ns: i64,
     nv12_buf: Vec<u8>,
+    headers: ParameterSets,
     backend_name: &'static str,
 }
 
@@ -249,7 +253,7 @@ impl MfH264Encoder {
             return Ok(None);
         }
 
-        let is_key = is_keyframe_annex_b(&out_bytes);
+        let is_key = self.headers.prepare(&mut out_bytes);
         Ok(Some((out_bytes, is_key)))
     }
 
@@ -283,7 +287,10 @@ impl MfH264Encoder {
             pEvents: ManuallyDrop::new(None),
         }];
 
-        let res = unsafe { self.transform.ProcessOutput(0, &mut output_bufs, &mut status) };
+        let res = unsafe {
+            self.transform
+                .ProcessOutput(0, &mut output_bufs, &mut status)
+        };
 
         // Always reclaim COM pointers from ManuallyDrop to avoid refcount leaks.
         let returned_sample = unsafe { ManuallyDrop::take(&mut output_bufs[0].pSample) };
@@ -384,7 +391,8 @@ fn try_open_mft(
         }
     }
 
-    Err(last_err.unwrap_or_else(|| anyhow!("All enumerated MF H.264 encoders failed to initialize")))
+    Err(last_err
+        .unwrap_or_else(|| anyhow!("All enumerated MF H.264 encoders failed to initialize")))
 }
 
 fn init_activate(
@@ -447,6 +455,7 @@ fn init_activate(
         height,
         frame_index: 0,
         frame_duration_100ns: (10_000_000i64 / (fps as i64)).max(1),
+        headers: ParameterSets::default(),
         nv12_buf: Vec::with_capacity((width * height * 3 / 2) as usize),
         backend_name: "Media Foundation H.264",
     })
@@ -491,12 +500,7 @@ fn set_h264_output_type(
     ))
 }
 
-fn set_nv12_input_type(
-    transform: &IMFTransform,
-    width: u32,
-    height: u32,
-    fps: u32,
-) -> Result<()> {
+fn set_nv12_input_type(transform: &IMFTransform, width: u32, height: u32, fps: u32) -> Result<()> {
     let mt: IMFMediaType = unsafe { MFCreateMediaType()? };
     unsafe {
         mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -603,7 +607,8 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32, dst: &mut Vec<u8>) -> 
 
         for x_pair in 0..(w / 2) {
             let o0 = x_pair * 8;
-            let b = (r0[o0] as i32 + r0[o0 + 4] as i32 + r1[o0] as i32 + r1[o0 + 4] as i32 + 2) >> 2;
+            let b =
+                (r0[o0] as i32 + r0[o0 + 4] as i32 + r1[o0] as i32 + r1[o0 + 4] as i32 + 2) >> 2;
             let g =
                 (r0[o0 + 1] as i32 + r0[o0 + 5] as i32 + r1[o0 + 1] as i32 + r1[o0 + 5] as i32 + 2)
                     >> 2;
@@ -620,32 +625,56 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32, dst: &mut Vec<u8>) -> 
     Ok(())
 }
 
-/// Inspect Annex-B NAL start codes (`00 00 01` or `00 00 00 01`) to detect SPS (7) or IDR (5).
-pub fn is_keyframe_annex_b(data: &[u8]) -> bool {
-    let mut i = 0;
-    while i + 3 < data.len() {
-        let nal_start = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            i + 3
-        } else if i + 4 < data.len()
-            && data[i] == 0
-            && data[i + 1] == 0
-            && data[i + 2] == 0
-            && data[i + 3] == 1
-        {
-            i + 4
-        } else {
-            i += 1;
-            continue;
-        };
-        if nal_start < data.len() {
-            let nal_type = data[nal_start] & 0x1F;
-            if nal_type == 5 || nal_type == 7 {
-                return true;
-            }
+/// WebCodecs needs an IDR and its parameter sets in the same Annex-B chunk.
+/// Some transforms send the parameter sets only at stream startup.
+#[derive(Default)]
+struct ParameterSets {
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+}
+
+impl ParameterSets {
+    fn prepare(&mut self, bytes: &mut Vec<u8>) -> bool {
+        let mut idr = false;
+        let mut has_sps = false;
+        let mut has_pps = false;
+        let mut starts = bytes
+            .windows(3)
+            .enumerate()
+            .filter_map(|(i, p)| (p == [0, 0, 1]).then_some(i + 3))
+            .peekable();
+        while let Some(start) = starts.next() {
+            let Some(header) = bytes.get(start) else {
+                break;
+            };
+            let target = match header & 31 {
+                5 => {
+                    idr = true;
+                    break;
+                }
+                7 => {
+                    has_sps = true;
+                    &mut self.sps
+                }
+                8 => {
+                    has_pps = true;
+                    &mut self.pps
+                }
+                _ => continue,
+            };
+            let end = starts.peek().map_or(bytes.len(), |next| next - 3);
+            target.clear();
+            target.extend_from_slice(&[0, 0, 0, 1]);
+            target.extend_from_slice(&bytes[start..end]);
         }
-        i = nal_start;
+        if !idr || self.sps.is_empty() || self.pps.is_empty() {
+            return false;
+        }
+        if !has_sps || !has_pps {
+            *bytes = [self.sps.as_slice(), &self.pps, bytes].concat();
+        }
+        true
     }
-    false
 }
 
 // Keep unused GUID import cleanly scoped if future attributes need explicit typing.
@@ -667,10 +696,14 @@ mod tests {
     }
 
     #[test]
-    fn detects_h264_sps_and_idr_nals() {
-        assert!(is_keyframe_annex_b(&[0, 0, 0, 1, 0x67, 0x42, 0xE0, 0x1F]));
-        assert!(is_keyframe_annex_b(&[0, 0, 1, 0x65, 0x88]));
-        assert!(!is_keyframe_annex_b(&[0, 0, 0, 1, 0x41, 0x9A]));
+    fn late_idr_includes_parameter_sets() {
+        let mut sets = ParameterSets::default();
+        let mut headers = vec![0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0x01];
+        assert!(!sets.prepare(&mut headers));
+        let mut idr = vec![0, 0, 1, 0x65, 0x88];
+        assert!(sets.prepare(&mut idr));
+        assert!(ParameterSets::default().prepare(&mut idr));
+        assert!(!sets.prepare(&mut vec![0, 0, 1, 0x41, 0x9a]));
     }
 
     #[test]

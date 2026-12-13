@@ -1,17 +1,14 @@
 //! Shared live-streaming session orchestrator used by both CLI and desktop GUI.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 use anyhow::Result;
 use axum::body::Bytes;
-use tokio::sync::{Notify, RwLock, broadcast, oneshot};
+use tokio::sync::{Notify, broadcast};
 
 use crate::capture::{self, CaptureHandle, FrameHub, RawFrame};
 use crate::compose::{Compositor, LayoutMode, SourceSpec};
-use crate::encode::{EncodeConfig, FrameEncoder, PACKET_JPEG};
+use crate::encode::{EncodeConfig, FrameEncoder};
 use crate::server;
 
 /// Complete configuration required to run a streaming session.
@@ -31,7 +28,8 @@ pub struct RunningSession {
     pub lan_url: String,
     pub tls: bool,
     pub hub: Arc<FrameHub>,
-    stop_tx: Option<oneshot::Sender<()>>,
+    #[cfg(target_os = "windows")]
+    parked: Vec<crate::occlusion::ParkedWindow>,
     capture_handle: Option<CaptureHandle>,
     encode_task: Option<tokio::task::JoinHandle<Result<()>>>,
     server_task: Option<tokio::task::JoinHandle<Result<()>>>,
@@ -39,9 +37,6 @@ pub struct RunningSession {
 
 impl Drop for RunningSession {
     fn drop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
-        }
         self.hub.close_all();
         if let Some(handle) = self.capture_handle.take() {
             let _ = handle.stop();
@@ -52,72 +47,55 @@ impl Drop for RunningSession {
 impl RunningSession {
     /// Start capturing, encoding, and serving immediately.
     pub async fn start(config: StreamConfig) -> Result<Self> {
-        let (hub, capture_handle, specs) = capture::start_session(config.specs, config.encode.fps).await?;
-
-        let (tx, _rx) = broadcast::channel::<Bytes>(8);
-        let last_key_packet = Arc::new(RwLock::new(None));
-        let force_keyframe = Arc::new(AtomicBool::new(false));
-        let wake_pipeline = Arc::new(Notify::new());
-
-        let enc_tx = tx.clone();
-        let enc_hub = hub.clone();
-        let enc_last = last_key_packet.clone();
-        let enc_force_kf = force_keyframe.clone();
-        let enc_wake = wake_pipeline.clone();
-        let layout = config.layout;
-        let enc_config = config.encode;
-
-        let encode_task = tokio::spawn(async move {
-            run_pipeline(
-                specs,
-                layout,
-                enc_config,
-                enc_hub,
-                enc_tx,
-                enc_last,
-                enc_force_kf,
-                enc_wake,
-            )
-            .await
-        });
-
-        let (_lan_ip, local_url, lan_url) = server::stream_urls(config.port, config.tls);
-        let (stop_tx, stop_rx) = oneshot::channel::<()>();
-
-        let srv_hub = hub.clone();
-        let srv_port = config.port;
-        let srv_tls = config.tls;
-        let srv_banner = config.print_banner;
-        let server_task = tokio::spawn(async move {
-            let shutdown_hub = srv_hub.clone();
-            let shutdown = async move {
-                let _ = stop_rx.await;
-                shutdown_hub.close_all();
-            };
-            server::run_server(
-                srv_port,
-                srv_tls,
-                srv_banner,
-                tx,
-                srv_hub,
-                last_key_packet,
-                force_keyframe,
-                wake_pipeline,
-                shutdown,
-            )
-            .await
-        });
-
+        let server = server::StreamServer::bind(config.port, config.tls).await?;
+        let (hub, capture_handle, specs) =
+            capture::start_session(config.specs, config.encode.fps).await?;
+        let (tx, _) = broadcast::channel::<Bytes>(8);
+        let keyframe = Arc::new(Notify::new());
+        let local_url = server.local_url.clone();
+        let lan_url = server.lan_url.clone();
+        let encode_task = tokio::spawn(run_pipeline(
+            specs,
+            config.layout,
+            config.encode,
+            hub.clone(),
+            tx.clone(),
+            keyframe.clone(),
+        ));
+        let server_task = tokio::spawn(server.run(tx, hub.clone(), keyframe, config.print_banner));
         Ok(Self {
             local_url,
             lan_url,
             tls: config.tls,
             hub,
-            stop_tx: Some(stop_tx),
+            #[cfg(target_os = "windows")]
+            parked: Vec::new(),
             capture_handle: Some(capture_handle),
             encode_task: Some(encode_task),
             server_task: Some(server_task),
         })
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn keep_visible(&mut self, index: usize, enabled: bool) -> Result<()> {
+        let id = self
+            .capture_handle
+            .as_ref()
+            .and_then(|h| h.window(index))
+            .ok_or_else(|| anyhow::anyhow!("Select a running window source"))?;
+        if let Some(found) = self.parked.iter().position(|p| p.id == id) {
+            if !enabled {
+                self.parked[found].restore()?;
+                self.parked.remove(found);
+            }
+        } else if enabled {
+            let slot = (0..4)
+                .find(|i| !self.parked.iter().any(|p| p.slot == *i))
+                .ok_or_else(|| anyhow::anyhow!("All four screen corners are in use"))?;
+            self.parked
+                .push(crate::occlusion::ParkedWindow::park(id, slot)?);
+        }
+        Ok(())
     }
 
     pub fn viewer_count(&self) -> usize {
@@ -131,104 +109,84 @@ impl RunningSession {
 
     /// Trigger graceful shutdown and wait until capture, pipeline, and server stop.
     pub async fn stop(&mut self) -> Result<()> {
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
-        }
         self.hub.close_all();
 
-        if let Some(handle) = self.capture_handle.take() {
-            let _ = handle.stop();
-        }
+        #[cfg(target_os = "windows")]
+        let restore_res = {
+            let mut result = Ok(());
+            for mut window in self.parked.drain(..) {
+                result = result.and(window.restore());
+            }
+            result
+        };
+        let capture_res = self
+            .capture_handle
+            .take()
+            .map(CaptureHandle::stop)
+            .transpose();
         let srv_res = match self.server_task.take() {
-            Some(task) => task.await.unwrap_or_else(|e| Err(anyhow::anyhow!("Server panicked: {e}"))),
+            Some(task) => task
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("Server panicked: {e}"))),
             None => Ok(()),
         };
         let enc_res = match self.encode_task.take() {
-            Some(task) => task.await.unwrap_or_else(|e| Err(anyhow::anyhow!("Encoder panicked: {e}"))),
+            Some(task) => task
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("Encoder panicked: {e}"))),
             None => Ok(()),
         };
 
         srv_res?;
-        enc_res
+        enc_res?;
+        #[cfg(target_os = "windows")]
+        restore_res?;
+        capture_res?;
+        Ok(())
     }
 
     /// Wait for the session to terminate on its own (or on `ctrl_c` signal) and clean up.
     pub async fn wait_with_ctrl_c(mut self) -> Result<()> {
-        let mut srv_task = self.server_task.take();
-        let enc_task = self.encode_task.take();
-
-        let srv_res = tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                if let Some(tx) = self.stop_tx.take() {
-                    let _ = tx.send(());
-                }
-                self.hub.close_all();
-                if let Some(handle) = self.capture_handle.take() {
-                    let _ = handle.stop();
-                }
-                match srv_task.take() {
-                    Some(task) => task
-                        .await
-                        .unwrap_or_else(|e| Err(anyhow::anyhow!("Server panicked: {e}"))),
-                    None => Ok(()),
-                }
+        let result = tokio::select! {
+            signal = tokio::signal::ctrl_c() => signal.map_err(anyhow::Error::from),
+            result = self.server_task.as_mut().unwrap() => {
+                self.server_task.take();
+                result.unwrap_or_else(|e| Err(anyhow::anyhow!("Server panicked: {e}")))
             }
-            res = async {
-                match &mut srv_task {
-                    Some(task) => task
-                        .await
-                        .unwrap_or_else(|e| Err(anyhow::anyhow!("Server panicked: {e}"))),
-                    None => Ok(()),
-                }
-            } => {
-                let _ = srv_task.take();
-                res
+            result = self.encode_task.as_mut().unwrap() => {
+                self.encode_task.take();
+                result.unwrap_or_else(|e| Err(anyhow::anyhow!("Encoder panicked: {e}")))
             }
         };
-
-        self.hub.close_all();
-        if let Some(handle) = self.capture_handle.take() {
-            let _ = handle.stop();
-        }
-        if let Some(task) = enc_task {
-            let _ = task.await;
-        }
-        srv_res
+        result.and(self.stop().await)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_pipeline(
     specs: Vec<SourceSpec>,
     layout: LayoutMode,
     config: EncodeConfig,
     hub: Arc<FrameHub>,
     tx: broadcast::Sender<Bytes>,
-    last_key_packet: Arc<RwLock<Option<Bytes>>>,
-    force_keyframe: Arc<AtomicBool>,
-    wake_pipeline: Arc<Notify>,
+    keyframe: Arc<Notify>,
 ) -> Result<()> {
     let mut cached_frames: Vec<Option<RawFrame>> = vec![None; specs.len()];
     let mut compositor = Compositor::new(layout);
     let mut encoder = FrameEncoder::new(config)?;
 
     loop {
-        let should_continue = tokio::select! {
-            ok = hub.recv_updates(&mut cached_frames) => ok,
-            () = wake_pipeline.notified() => !hub.is_closed(),
+        let force = tokio::select! {
+            ok = hub.recv_updates(&mut cached_frames) => {
+                if !ok { break; }
+                false
+            },
+            () = keyframe.notified() => true,
         };
-        if !should_continue {
+        if hub.is_closed() {
             break;
         }
-
-        // Still drain/cache incoming frames, but skip compositing & encoding when nobody is watching.
         if tx.receiver_count() == 0 {
             continue;
-        }
-
-        let force = force_keyframe.swap(false, Ordering::SeqCst);
-        if force {
-            encoder.request_keyframe();
         }
 
         let packet_opt = tokio::task::block_in_place(|| -> Result<Option<Bytes>> {
@@ -240,13 +198,93 @@ async fn run_pipeline(
         })?;
 
         if let Some(packet) = packet_opt {
-            let kind = packet.first().copied().unwrap_or(0);
-            if kind == PACKET_JPEG || kind == 0x01 {
-                *last_key_packet.write().await = Some(packet.clone());
-            }
             let _ = tx.send(packet);
         }
     }
 
     Ok(())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use crate::capture::CaptureTarget;
+    use crate::encode::{CodecKind, PACKET_H264_KEY};
+
+    #[tokio::test]
+    async fn cli_reports_encoder_failure_and_joins_server() {
+        let hub = FrameHub::new(1);
+        let server_hub = hub.clone();
+        let session = RunningSession {
+            local_url: String::new(),
+            lan_url: String::new(),
+            tls: false,
+            hub: hub.clone(),
+            parked: Vec::new(),
+            capture_handle: None,
+            encode_task: Some(tokio::spawn(async { anyhow::bail!("encoding failed") })),
+            server_task: Some(tokio::spawn(async move {
+                server_hub.closed().await;
+                Ok(())
+            })),
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            session.wait_with_ctrl_c(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "encoding failed");
+        assert!(hub.is_closed());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn static_h264_rejoins_with_self_contained_frame() {
+        let hub = FrameHub::new(1);
+        let sink = hub.sink(0);
+        let (tx, mut rx) = broadcast::channel(8);
+        let keyframe = Arc::new(Notify::new());
+        let task = tokio::spawn(run_pipeline(
+            vec![SourceSpec {
+                target: CaptureTarget::MonitorIndex(1),
+                crop: None,
+            }],
+            LayoutMode::Stack,
+            EncodeConfig {
+                codec: CodecKind::H264,
+                max_width: 320,
+                jpeg_quality: 70,
+                fps: 30,
+                bitrate_bps: 800_000,
+            },
+            hub.clone(),
+            tx,
+            keyframe.clone(),
+        ));
+        sink.push(RawFrame {
+            width: 320,
+            height: 240,
+            timestamp_us: 100,
+            bgra: vec![127; 320 * 240 * 4],
+            already_cropped: false,
+        });
+        let read = async {
+            assert_eq!(rx.recv().await.unwrap()[0], PACKET_H264_KEY);
+            keyframe.notify_one();
+            let packet = rx.recv().await.unwrap();
+            assert_eq!(packet[0], PACKET_H264_KEY);
+            for kind in [7, 8, 5] {
+                assert!(
+                    packet[17..]
+                        .windows(4)
+                        .any(|p| p[..3] == [0, 0, 1] && p[3] & 31 == kind)
+                );
+            }
+            sink.close();
+            task.await.unwrap().unwrap();
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(12), read)
+            .await
+            .unwrap();
+    }
 }

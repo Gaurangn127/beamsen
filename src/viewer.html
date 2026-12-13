@@ -82,11 +82,12 @@
     const fitBtn = document.getElementById('fitBtn');
     const fsBtn = document.getElementById('fsBtn');
 
+    let playing = false;
     let hudTimer = null;
     function flashHud() {
       hudEl.classList.remove('hidden');
       clearTimeout(hudTimer);
-      hudTimer = setTimeout(() => hudEl.classList.add('hidden'), 3000);
+      if (playing) hudTimer = setTimeout(() => hudEl.classList.add('hidden'), 3000);
     }
     document.getElementById('stage').addEventListener('click', flashHud);
     flashHud();
@@ -151,7 +152,7 @@
     setInterval(() => {
       currentFps = framesThisSec;
       framesThisSec = 0;
-      if (lastDims) {
+      if (playing && lastDims) {
         statusEl.textContent = `${lastDims} · ${currentFps} fps`;
       }
     }, 1000);
@@ -162,6 +163,10 @@
         canvas.height = h;
       }
       lastDims = `${w}x${h}`;
+      if (!playing) {
+        playing = true;
+        flashHud();
+      }
     }
 
     function hex2(b) {
@@ -207,6 +212,14 @@
       }
     }
 
+    let connection;
+    function decoderFailed(err) {
+      console.error('H.264 decode error:', err);
+      currentCodec = '';
+      decoderReady = false;
+      connection?.close();
+    }
+
     function ensureH264Decoder(codecStr) {
       if (decoder && decoder.state === 'configured' && currentCodec === codecStr) return true;
       if (!('VideoDecoder' in window)) {
@@ -220,15 +233,7 @@
         output(frame) {
           queueH264Frame(frame);
         },
-        error(err) {
-          console.error('VideoDecoder error:', err);
-          if (pendingH264Frame) {
-            pendingH264Frame.close();
-            pendingH264Frame = null;
-          }
-          decoderReady = false;
-          currentCodec = '';
-        },
+        error: decoderFailed,
       });
       decoder.configure({
         codec: codecStr,
@@ -242,15 +247,19 @@
     let decodingJpeg = false;
     let pendingJpeg = null;
 
-    async function renderJpeg(w, h, bytes) {
+    async function renderJpeg(w, h, bytes, source) {
       if (decodingJpeg) {
-        pendingJpeg = { w, h, bytes };
+        pendingJpeg = { w, h, bytes, source };
         return;
       }
       decodingJpeg = true;
       try {
         const blob = new Blob([bytes], { type: 'image/jpeg' });
         const bitmap = await createImageBitmap(blob);
+        if (source !== connection) {
+          bitmap.close();
+          return;
+        }
         ensureCanvasSize(w, h);
         ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
@@ -262,21 +271,30 @@
         if (pendingJpeg) {
           const next = pendingJpeg;
           pendingJpeg = null;
-          renderJpeg(next.w, next.h, next.bytes);
+          renderJpeg(next.w, next.h, next.bytes, next.source);
         }
       }
     }
 
     function connect() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      const key = location.hash.slice(1);
+      if (!/^[a-f0-9]{32}$/.test(key)) {
+        statusEl.textContent = 'Scan the stream QR code or open the full link.';
+        return;
+      }
+      const ws = new WebSocket(`${proto}//${location.host}/ws`, ['beamsen', `key.${key}`]);
+      connection = ws;
+      let admitted = false;
       ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
+        admitted = true;
         statusEl.textContent = 'Connected, waiting for frames...';
       };
 
       ws.onmessage = (event) => {
+        if (connection !== ws) return;
         const buf = event.data;
         if (!(buf instanceof ArrayBuffer) || buf.byteLength < 17) return;
 
@@ -288,29 +306,45 @@
         const payload = new Uint8Array(buf, 17);
 
         if (kind === 0x10) {
-          renderJpeg(width, height, payload);
+          renderJpeg(width, height, payload, ws);
         } else if (kind === 0x01 || kind === 0x02) {
           const isKey = kind === 0x01;
           if (!isKey && (!decoder || !decoderReady || decoder.state !== 'configured')) return;
           const codecStr = isKey ? (extractH264CodecString(payload) || currentCodec || 'avc1.42E01F') : currentCodec;
-          if (!ensureH264Decoder(codecStr)) return;
-          decoderReady = true;
-          decoder.decode(new EncodedVideoChunk({
-            type: isKey ? 'key' : 'delta',
-            timestamp: timestampUs,
-            data: payload,
-          }));
+          try {
+            if (!ensureH264Decoder(codecStr)) return;
+            decoderReady = true;
+            decoder.decode(new EncodedVideoChunk({
+              type: isKey ? 'key' : 'delta',
+              timestamp: timestampUs,
+              data: payload,
+            }));
+          } catch (err) {
+            decoderFailed(err);
+          }
         }
       };
 
       ws.onclose = () => {
-        statusEl.textContent = 'Disconnected — retrying...';
+        if (connection !== ws) return;
+        connection = null;
+        playing = false;
+        framesThisSec = 0;
+        pendingJpeg = null;
+        if (decoder && decoder.state !== 'closed') decoder.close();
+        decoder = null;
+        currentCodec = '';
+        flashHud();
+        statusEl.textContent = admitted
+          ? 'Disconnected — retrying…'
+          : 'Stream unavailable. Check Wi-Fi or scan the current QR code.';
+
         if (pendingH264Frame) {
           pendingH264Frame.close();
           pendingH264Frame = null;
         }
         decoderReady = false;
-        setTimeout(connect, 1000);
+        setTimeout(connect, admitted ? 1000 : 4000);
       };
     }
 

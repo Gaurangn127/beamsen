@@ -17,28 +17,30 @@ axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 clap = { version = "4.6", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "x11", "wayland"] }
 fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
+getrandom = "0.4"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 local-ip-address = "0.6"
-openh264 = { version = "0.9", optional = true }
 qrcode = { version = "0.15", default-features = false }
 rcgen = "0.14"
 serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 toml = "0.8"
 
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+openh264 = { version = "0.9", optional = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_Media_MediaFoundation",
     "Win32_Security",
-    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Ole",
     "Win32_System_Registry",
     "Win32_System_Variant",
-    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-capture = "2.0"
@@ -46,6 +48,10 @@ windows-capture = "2.0"
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.12", default-features = false, features = ["tokio"] }
 pipewire = "0.10"
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", features = ["sink"] }
 
 [profile.release]
 lto = "thin"

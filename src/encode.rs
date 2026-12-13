@@ -11,7 +11,6 @@ use jpeg_encoder::{ColorType, Encoder as JpegEncoder};
 use crate::capture::RawFrame;
 
 /// Packet type flags at byte 0 of each WebSocket frame.
-#[cfg(any(target_os = "windows", feature = "h264"))]
 pub const PACKET_H264_KEY: u8 = 0x01;
 #[cfg(any(target_os = "windows", feature = "h264"))]
 pub const PACKET_H264_DELTA: u8 = 0x02;
@@ -75,18 +74,6 @@ impl FrameEncoder {
         })
     }
 
-    /// Force an IDR keyframe on the next H.264 encode (e.g. when a new viewer joins).
-    pub fn request_keyframe(&mut self) {
-        #[cfg(any(target_os = "windows", feature = "h264"))]
-        {
-            self.pending_keyframe = true;
-        }
-        #[cfg(all(not(target_os = "windows"), feature = "h264"))]
-        if let Some(enc) = self.openh264.as_mut() {
-            enc.force_intra_frame();
-        }
-    }
-
     /// Scale and encode if the frame content changed (or `force` is true).
     /// Returns `Ok(None)` when the frame is identical to the previously encoded frame.
     pub fn encode_if_changed(&mut self, frame: &RawFrame, force: bool) -> Result<Option<Bytes>> {
@@ -102,7 +89,6 @@ impl FrameEncoder {
         if !force && self.last_signature == Some(sig) {
             return Ok(None);
         }
-        self.last_signature = Some(sig);
 
         self.payload_buf.clear();
         self.payload_buf.resize(17, 0);
@@ -157,6 +143,7 @@ impl FrameEncoder {
             }
         };
 
+        self.last_signature = Some(sig);
         self.payload_buf[0] = kind;
         self.payload_buf[1..5].copy_from_slice(&out_w.to_le_bytes());
         self.payload_buf[5..9].copy_from_slice(&out_h.to_le_bytes());
@@ -181,7 +168,8 @@ fn encode_h264_mf(
         None => true,
     };
     if needs_init {
-        let enc = crate::encode_mf::MfH264Encoder::new(out_w, out_h, config.fps, config.bitrate_bps)?;
+        let enc =
+            crate::encode_mf::MfH264Encoder::new(out_w, out_h, config.fps, config.bitrate_bps)?;
         println!(
             "[beamsen] H.264 encoder ready: {} ({}x{} @ {} fps)",
             enc.backend_name(),
@@ -192,18 +180,36 @@ fn encode_h264_mf(
         *mf_h264 = Some(enc);
     }
 
-    let enc = mf_h264.as_mut().expect("MF H.264 encoder initialized");
-    match enc.encode_bgra(bgra_slice, force_kf)? {
-        Some((bytes, is_key)) => {
+    // Some transforms buffer the first sample or ignore force-keyframe requests.
+    // Re-submit a static picture during warmup, then restart once if necessary.
+    let need_key = force_kf || needs_init;
+    for attempt in 0..8 {
+        if attempt == 4 {
+            *mf_h264 = None;
+            *mf_h264 = Some(crate::encode_mf::MfH264Encoder::new(
+                out_w,
+                out_h,
+                config.fps,
+                config.bitrate_bps,
+            )?);
+        }
+        let enc = mf_h264.as_mut().expect("MF H.264 encoder initialized");
+        if let Some((bytes, is_key)) = enc.encode_bgra(bgra_slice, need_key)? {
+            if need_key && !is_key {
+                continue;
+            }
             payload_buf.extend_from_slice(&bytes);
-            Ok(Some(if is_key {
+            return Ok(Some(if is_key {
                 PACKET_H264_KEY
             } else {
                 PACKET_H264_DELTA
-            }))
+            }));
         }
-        None => Ok(None),
+        if !need_key {
+            return Ok(None);
+        }
     }
+    anyhow::bail!("H.264 encoder did not produce a keyframe. Try JPEG or another output size.")
 }
 
 #[cfg(all(not(target_os = "windows"), feature = "h264"))]

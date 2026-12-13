@@ -3,12 +3,10 @@
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::encode::{PACKET_H264_KEY, PACKET_JPEG};
 use anyhow::{Context, Result};
 use axum::{
     Router,
@@ -20,7 +18,6 @@ use axum::{
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::get,
-    serve::ListenerExt,
 };
 use axum_server::{
     Handle,
@@ -32,7 +29,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
     Issuer, KeyPair, KeyUsagePurpose, date_time_ymd,
 };
-use tokio::sync::{Notify, RwLock, broadcast};
+use tokio::sync::{Notify, broadcast};
 
 use crate::capture::FrameHub;
 
@@ -73,7 +70,7 @@ const TRUST_HTML: &str = r#"<!doctype html>
       <li>Open <b>Settings → Profile Downloaded → Install</b>.</li>
       <li>Open <b>Settings → General → About → Certificate Trust Settings</b> and enable full trust for <b>beamsen Local CA</b>.</li>
     </ol>
-    <a class="btn sec" href="/">Back to Live Stream</a>
+    <p>Scan the stream QR code again to watch.</p>
   </div>
 </body>
 </html>"#;
@@ -82,30 +79,110 @@ const TRUST_HTML: &str = r#"<!doctype html>
 struct AppState {
     tx: broadcast::Sender<Bytes>,
     hub: Arc<FrameHub>,
-    last_key_packet: Arc<RwLock<Option<Bytes>>>,
-    force_keyframe: Arc<AtomicBool>,
-    wake_pipeline: Arc<Notify>,
+    keyframe: Arc<Notify>,
+    access: Arc<str>,
     ca_cert_pem: Option<Arc<Vec<u8>>>,
 }
 
-/// Resolve the local LAN IP and the local / LAN stream URLs.
-pub fn stream_urls(port: u16, tls: bool) -> (IpAddr, String, String) {
-    let lan_ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let scheme = if tls { "https" } else { "http" };
-    (
-        lan_ip,
-        format!("{scheme}://127.0.0.1:{port}"),
-        format!("{scheme}://{lan_ip}:{port}"),
-    )
+pub struct StreamServer {
+    listener: std::net::TcpListener,
+    pub local_url: String,
+    pub lan_url: String,
+    access: Arc<str>,
+    tls: Option<(RustlsConfig, Vec<u8>)>,
 }
 
-/// Render a QR code into tightly packed RGBA pixels (with a 2-module white quiet zone) for GUI display.
+impl StreamServer {
+    pub async fn bind(port: u16, tls: bool) -> Result<Self> {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+            .with_context(|| format!("Cannot listen on port {port}"))?;
+        let port = listener.local_addr()?.port();
+        let lan_ip = local_ip_address::local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let scheme = if tls { "https" } else { "http" };
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|e| anyhow::anyhow!("Stream key generation failed: {e}"))?;
+        let key = format!("{:032x}", u128::from_be_bytes(random));
+        let tls = if tls {
+            let bundle = generate_lan_tls_bundle(&crate::preset::tls_ca_dir()?, lan_ip)?;
+            let config = RustlsConfig::from_pem(bundle.fullchain_pem, bundle.key_pem).await?;
+            Some((config, bundle.ca_cert_pem))
+        } else {
+            None
+        };
+        let lan = SocketAddr::new(lan_ip, port);
+        Ok(Self {
+            listener,
+            local_url: format!("{scheme}://127.0.0.1:{port}/#{key}"),
+            lan_url: format!("{scheme}://{lan}/#{key}"),
+            access: format!("key.{key}").into(),
+            tls,
+        })
+    }
+
+    pub async fn run(
+        self,
+        tx: broadcast::Sender<Bytes>,
+        hub: Arc<FrameHub>,
+        keyframe: Arc<Notify>,
+        print_banner: bool,
+    ) -> Result<()> {
+        let server = axum_server::from_tcp(self.listener)?;
+        let (tls, ca_cert_pem) = self.tls.unzip();
+        let app = build_router(AppState {
+            tx,
+            hub: hub.clone(),
+            keyframe,
+            access: self.access,
+            ca_cert_pem: ca_cert_pem.map(Arc::new),
+        });
+        if print_banner {
+            println!("\nStream ready! Share this link only with your viewers.");
+            println!("  Local: {}\n  LAN:   {}", self.local_url, self.lan_url);
+            if tls.is_some() {
+                println!(
+                    "  CA:    {}/trust",
+                    self.lan_url.split("/#").next().unwrap()
+                );
+            }
+            print_qr(&self.lan_url);
+            println!("\nPress Ctrl+C to stop.");
+        }
+        let handle: Handle<SocketAddr> = Handle::new();
+        let server = server.handle(handle.clone());
+        let serve = async move {
+            if let Some(config) = tls {
+                let acceptor = RustlsAcceptor::new(config).acceptor(NoDelayAcceptor::new());
+                server
+                    .acceptor(acceptor)
+                    .serve(app.into_make_service())
+                    .await
+            } else {
+                server
+                    .acceptor(NoDelayAcceptor::new())
+                    .serve(app.into_make_service())
+                    .await
+            }
+        };
+        tokio::pin!(serve);
+        tokio::select! {
+            result = &mut serve => result?,
+            _ = hub.closed() => {
+                handle.graceful_shutdown(Some(Duration::from_secs(2)));
+                serve.await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Render a QR code into tightly packed RGBA pixels (with a 4-module white quiet zone) for GUI display.
 pub fn build_qr_rgba(url: &str) -> Result<(usize, Vec<u8>)> {
     let code = QrCode::new(url.as_bytes())
         .map_err(|err| anyhow::anyhow!("Failed to encode QR code: {err:?}"))?;
     let modules = code.width();
     let colors = code.to_colors();
-    let border = 2usize;
+    let border = 4usize;
     let size = modules + border * 2;
     let mut rgba = vec![255u8; size * size * 4];
 
@@ -122,93 +199,6 @@ pub fn build_qr_rgba(url: &str) -> Result<(usize, Vec<u8>)> {
     }
 
     Ok((size, rgba))
-}
-
-/// Start the HTTP or auto-HTTPS + WebSocket server.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_server(
-    port: u16,
-    tls: bool,
-    print_banner_stdout: bool,
-    tx: broadcast::Sender<Bytes>,
-    hub: Arc<FrameHub>,
-    last_key_packet: Arc<RwLock<Option<Bytes>>>,
-    force_keyframe: Arc<AtomicBool>,
-    wake_pipeline: Arc<Notify>,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<()> {
-    let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let (lan_ip, _local_url, url) = stream_urls(port, tls);
-    let scheme = if tls { "https" } else { "http" };
-    let ca_dir = crate::preset::tls_ca_dir()?;
-
-    if tls {
-        let bundle = generate_lan_tls_bundle(&ca_dir, lan_ip)?;
-        let state = AppState {
-            tx,
-            hub,
-            last_key_packet,
-            force_keyframe,
-            wake_pipeline,
-            ca_cert_pem: Some(Arc::new(bundle.ca_cert_pem)),
-        };
-        let app = build_router(state);
-
-        let std_listener = std::net::TcpListener::bind(bind_addr)
-            .with_context(|| format!("Failed to bind HTTPS server on {bind_addr}"))?;
-        let tls_config = RustlsConfig::from_pem(bundle.fullchain_pem, bundle.key_pem)
-            .await
-            .context("Failed to initialize Rustls server config")?;
-
-        if print_banner_stdout {
-            print_banner(scheme, lan_ip, port, &url, true);
-        }
-
-        let handle: Handle<SocketAddr> = Handle::new();
-        let shutdown_handle = handle.clone();
-        tokio::spawn(async move {
-            shutdown.await;
-            shutdown_handle.graceful_shutdown(Some(Duration::from_secs(2)));
-        });
-
-        let acceptor = RustlsAcceptor::new(tls_config).acceptor(NoDelayAcceptor::new());
-        axum_server::from_tcp(std_listener)
-            .context("Failed to wrap TCP listener for HTTPS")?
-            .acceptor(acceptor)
-            .handle(handle)
-            .serve(app.into_make_service())
-            .await
-            .context("HTTPS server error")?;
-    } else {
-        let ca_cert = ensure_local_ca(&ca_dir).ok().map(|(cert, _)| Arc::new(cert));
-        let state = AppState {
-            tx,
-            hub,
-            last_key_packet,
-            force_keyframe,
-            wake_pipeline,
-            ca_cert_pem: ca_cert,
-        };
-        let app = build_router(state);
-
-        let listener = tokio::net::TcpListener::bind(bind_addr)
-            .await
-            .with_context(|| format!("Failed to bind HTTP server on {bind_addr}"))?
-            .tap_io(|tcp_stream| {
-                let _ = tcp_stream.set_nodelay(true);
-            });
-
-        if print_banner_stdout {
-            print_banner(scheme, lan_ip, port, &url, false);
-        }
-
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await
-            .context("HTTP server error")?;
-    }
-
-    Ok(())
 }
 
 fn build_router(state: AppState) -> Router {
@@ -250,8 +240,10 @@ fn ensure_local_ca(ca_dir: &Path) -> Result<(Vec<u8>, KeyPair)> {
 
     if cert_path.exists()
         && key_path.exists()
-        && let (Ok(cert_pem), Ok(key_pem)) =
-            (fs::read_to_string(&cert_path), fs::read_to_string(&key_path))
+        && let (Ok(cert_pem), Ok(key_pem)) = (
+            fs::read_to_string(&cert_path),
+            fs::read_to_string(&key_path),
+        )
         && cert_pem.contains("BEGIN CERTIFICATE")
         && let Ok(key_pair) = KeyPair::from_pem(&key_pem)
     {
@@ -354,20 +346,6 @@ fn unix_days_to_ymd(days: i64) -> (i32, u8, u8) {
     (year, m, d)
 }
 
-fn print_banner(scheme: &str, lan_ip: IpAddr, port: u16, url: &str, tls: bool) {
-    println!("\nStream ready!");
-    println!("  Local: {scheme}://127.0.0.1:{port}");
-    println!("  LAN:   {scheme}://{lan_ip}:{port}");
-    if tls {
-        println!(
-            "  CA:    {scheme}://{lan_ip}:{port}/trust  (install Root CA once on phone to remove warnings)"
-        );
-    }
-    println!("\nScan on your phone (same Wi-Fi):\n");
-    print_qr(url);
-    println!("\nPress Ctrl+C to stop.\n");
-}
-
 async fn index_handler() -> impl IntoResponse {
     Html(VIEWER_HTML)
 }
@@ -393,57 +371,79 @@ async fn ca_cert_handler(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-) -> impl IntoResponse {
-    ws.on_upgrade(|socket| handle_socket(socket, state))
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
+    let authorized = ws
+        .requested_protocols()
+        .any(|p| p.as_bytes() == state.access.as_bytes());
+    let ws = ws.protocols(["beamsen"]);
+    if !authorized || ws.selected_protocol().is_none() || state.hub.is_closed() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(1024)
+        .on_upgrade(|socket| handle_socket(socket, state))
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
-    let _viewer_guard = state.hub.viewer_guard();
     let mut rx = state.tx.subscribe();
+    let _viewer_guard = state.hub.viewer_guard();
+    let mut waiting = true;
+    state.keyframe.notify_one();
 
-    // Send the most recent cached frame/keyframe immediately so static windows show up right away.
-    let cached = { state.last_key_packet.read().await.clone() };
-    if let Some(packet) = cached {
-        if socket.send(Message::Binary(packet)).await.is_err() {
-            return;
-        }
-    } else {
-        state.force_keyframe.store(true, Ordering::SeqCst);
-        state.wake_pipeline.notify_one();
-    }
-
-    let mut await_keyframe = false;
-
-    loop {
-        match rx.recv().await {
-            Ok(mut packet) => {
-                let is_jpeg = packet.first().copied() == Some(0x10);
-                if is_jpeg {
-                    while let Ok(newer) = rx.try_recv() {
-                        packet = newer;
-                    }
-                    await_keyframe = false;
-                } else {
-                    let is_key = packet.first().copied() == Some(0x01);
-                    if await_keyframe && !is_key {
+    let pump = async {
+        // A phone can vanish from Wi-Fi without sending a WebSocket close.
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        heartbeat.tick().await;
+        let mut awaiting_pong = false;
+        loop {
+            let next = tokio::select! {
+                message = socket.recv() => match message {
+                    Some(Ok(Message::Pong(_))) => {
+                        awaiting_pong = false;
                         continue;
                     }
-                    await_keyframe = false;
+                    Some(Ok(Message::Ping(_))) => continue,
+                    _ => break,
+                },
+                _ = heartbeat.tick() => {
+                    if awaiting_pong || socket.send(Message::Ping(Bytes::new())).await.is_err() {
+                        break;
+                    }
+                    awaiting_pong = true;
+                    continue;
                 }
-
-                if socket.send(Message::Binary(packet)).await.is_err() {
-                    break;
+                next = rx.recv() => next,
+            };
+            match next {
+                Ok(mut packet) => {
+                    if packet[0] == PACKET_JPEG {
+                        while let Ok(newer) = rx.try_recv() {
+                            packet = newer;
+                        }
+                    } else if waiting && packet[0] != PACKET_H264_KEY {
+                        continue;
+                    }
+                    waiting = false;
+                    let send = socket.send(Message::Binary(packet));
+                    if !matches!(
+                        tokio::time::timeout(Duration::from_secs(10), send).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
                 }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    rx = rx.resubscribe();
+                    waiting = true;
+                    state.keyframe.notify_one();
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
             }
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                await_keyframe = true;
-                state.force_keyframe.store(true, Ordering::SeqCst);
-            }
-            Err(broadcast::error::RecvError::Closed) => break,
         }
+    };
+    tokio::select! {
+        _ = state.hub.closed() => {}
+        _ = pump => {}
     }
 }
 
@@ -469,6 +469,54 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn private_stream_joins_and_closes_while_idle() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::time::timeout;
+        use tokio_tungstenite::{
+            connect_async,
+            tungstenite::{Error, Message as ClientMessage, client::IntoClientRequest},
+        };
+
+        timeout(Duration::from_secs(8), async {
+            let mut server = StreamServer::bind(0, false).await.unwrap();
+            server.listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let url = format!("ws://{}/ws", server.listener.local_addr().unwrap());
+            let key = server.lan_url.split_once('#').unwrap().1.to_owned();
+            assert_ne!(key, StreamServer::bind(0, false).await.unwrap().lan_url.split_once('#').unwrap().1);
+            let hub = FrameHub::new(1);
+            let (tx, _) = broadcast::channel(2);
+            let request = Arc::new(Notify::new());
+            let task = tokio::spawn(server.run(tx.clone(), hub.clone(), request.clone(), false));
+
+            let connect = |key: &str| {
+                let mut req = url.as_str().into_client_request().unwrap();
+                req.headers_mut().insert(header::SEC_WEBSOCKET_PROTOCOL, format!("beamsen, key.{key}").parse().unwrap());
+                connect_async(req)
+            };
+            for result in [connect_async(&url).await, connect("wrong").await] {
+                assert!(matches!(result, Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN));
+            }
+            assert_eq!(hub.viewer_count(), 0);
+            let (mut viewer, _) = connect(&key).await.unwrap();
+            request.notified().await;
+            tx.send(Bytes::from_static(&[1, 10])).unwrap();
+            assert_eq!(viewer.next().await.unwrap().unwrap().into_data()[1], 10);
+
+            let (mut late, _) = connect(&key).await.unwrap();
+            request.notified().await;
+            tx.send(Bytes::from_static(&[2, 11])).unwrap();
+            tx.send(Bytes::from_static(&[1, 12])).unwrap();
+            assert_eq!(late.next().await.unwrap().unwrap().into_data()[1], 12);
+            assert_eq!(hub.viewer_count(), 2);
+            viewer.send(ClientMessage::Close(None)).await.unwrap();
+            while hub.viewer_count() != 1 { tokio::task::yield_now().await; }
+            hub.close_all();
+            task.await.unwrap().unwrap();
+            while hub.viewer_count() != 0 { tokio::task::yield_now().await; }
+        }).await.expect("viewer or server failed to shut down");
+    }
+
+    #[tokio::test]
     async fn persistent_local_ca_and_leaf_cert_initialize() {
         let dir = std::env::temp_dir().join(format!("beamsen_ca_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -477,9 +525,20 @@ mod tests {
         let first = generate_lan_tls_bundle(&dir, ip).expect("first bundle");
         let second = generate_lan_tls_bundle(&dir, ip).expect("reused CA bundle");
 
-        assert!(first.ca_cert_pem.starts_with(b"-----BEGIN CERTIFICATE-----"));
-        assert_eq!(first.ca_cert_pem, second.ca_cert_pem, "CA should persist across calls");
-        assert!(first.fullchain_pem.starts_with(b"-----BEGIN CERTIFICATE-----"));
+        assert!(
+            first
+                .ca_cert_pem
+                .starts_with(b"-----BEGIN CERTIFICATE-----")
+        );
+        assert_eq!(
+            first.ca_cert_pem, second.ca_cert_pem,
+            "CA should persist across calls"
+        );
+        assert!(
+            first
+                .fullchain_pem
+                .starts_with(b"-----BEGIN CERTIFICATE-----")
+        );
         assert!(first.key_pem.starts_with(b"-----BEGIN PRIVATE KEY-----"));
 
         let _cfg = RustlsConfig::from_pem(second.fullchain_pem, second.key_pem)

@@ -22,6 +22,9 @@ beamsen list
 # Beam a single window
 beamsen share --window "Discord"
 
+# Keep the captured window drawing when another app covers it (Windows)
+beamsen share --window "Discord" --keep-visible
+
 # Beam only the chat pane (crop in % or pixels: x,y,w,h)
 beamsen share --window "Discord" --crop 72%,0,28%,100%
 
@@ -38,7 +41,17 @@ beamsen share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0
 beamsen share --preset meet-companion
 ```
 
-Scan the QR code printed in your terminal from your phone on the same Wi-Fi (or open the printed `http://<LAN-IP>:8080` URL).
+On the same Wi-Fi, scan the stream QR code or open the **full** LAN link from the terminal or **Copy stream link**. The part after `#` grants access to the video. Anyone with the link can watch until you stop. Each new session generates a fresh link.
+
+JPEG uses unencrypted HTTP by default. Use it only on a trusted network or enable **HTTPS** (`--tls`). H.264 enables HTTPS automatically. If you use the separate certificate setup QR code, scan the stream QR code again to watch.
+
+### Keeping a covered window active on Windows
+
+If a Chrome or Discord video goes blank behind another app, restore the window from the taskbar and select **Keep video active** beside that source. You can also toggle it while streaming. The CLI flag `--keep-visible` applies to all selected windows.
+
+Use **Alt+Tab** or click the window on the taskbar to bring it back and change settings while streaming. When you switch away, Beamsen remembers its latest position and size and moves it to an outside corner, keeping a 28 × 28 pixel area above other apps while capturing the full window. You can use up to four corners. Turn the option off or stop streaming to restore the latest placement and always-on-top state. Leave the source on the active desktop and avoid minimizing it. If an exclusive fullscreen app covers the corner, try borderless fullscreen.
+
+This mode does not change browser policies or Discord startup settings. **Earlier browser settings** offers optional removal of matching Chrome or Edge settings from older releases. Only remove them if you know Beamsen set them. Older releases did not save the original values or Discord shortcuts.
 
 ### Managing Presets
 
@@ -76,4 +89,4 @@ sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-d
 cargo build --release
 ```
 
-*(On Windows, `--codec h264` uses the OS Windows Media Foundation hardware/software H.264 encoder automatically with zero extra dependencies, and auto-enables `--tls` HTTPS so phone browsers can hardware-decode via WebCodecs `VideoDecoder`. On Linux, optional OpenH264 support is enabled with `cargo build --release --features h264 -- --codec h264`.)*
+On Windows, `--codec h264` uses a Windows Media Foundation hardware or software encoder. On Linux, build with `cargo build --release --features h264` to enable OpenH264, then run `./target/release/beamsen share --codec h264`. The viewer uses WebCodecs for H.264 playback.

@@ -88,6 +88,11 @@ struct ShareArgs {
     #[arg(long)]
     portal: bool,
 
+    /// Keep captured windows drawing above fullscreen apps by parking a corner on screen.
+    #[cfg(target_os = "windows")]
+    #[arg(long)]
+    keep_visible: bool,
+
     /// Layout when sharing multiple sources [default: stack].
     #[arg(long, value_enum)]
     layout: Option<LayoutMode>,
@@ -165,7 +170,9 @@ impl CliCodec {
             #[cfg(any(target_os = "windows", feature = "h264"))]
             "h264" => Ok(Self::H264),
             #[cfg(not(any(target_os = "windows", feature = "h264")))]
-            "h264" => bail!("Preset requests codec 'h264', but on non-Windows hosts this binary was built without `--features h264`"),
+            "h264" => bail!(
+                "Preset requests codec 'h264', but on non-Windows hosts this binary was built without `--features h264`"
+            ),
             other => bail!("Unknown codec '{other}' in preset (expected `jpeg` or `h264`)"),
         }
     }
@@ -258,7 +265,9 @@ fn handle_preset_command(action: PresetCommand) -> Result<()> {
             let file = preset::load_file(&path)?;
             println!("Preset file: {}", path.display());
             if file.presets.is_empty() {
-                println!("  (no presets saved — run `beamsen preset init` or `beamsen share ... --save-preset <name>`)");
+                println!(
+                    "  (no presets saved — run `beamsen preset init` or `beamsen share ... --save-preset <name>`)"
+                );
                 return Ok(());
             }
             for (name, cfg) in &file.presets {
@@ -324,18 +333,8 @@ async fn run_share(args: ShareArgs) -> Result<()> {
             None => CliCodec::Jpeg,
         },
     };
-    let tls = if args.tls {
-        true
-    } else if let Some(preset_tls) = loaded_preset.as_ref().and_then(|p| p.tls) {
-        preset_tls
-    } else if codec.is_h264() {
-        eprintln!(
-            "[beamsen] Auto-enabling HTTPS (--tls) so phone browsers allow H.264 WebCodecs."
-        );
-        true
-    } else {
-        false
-    };
+    let tls =
+        args.tls || codec.is_h264() || loaded_preset.as_ref().and_then(|p| p.tls).unwrap_or(false);
 
     let has_cli_sources = args.portal
         || !args.window.is_empty()
@@ -357,7 +356,9 @@ async fn run_share(args: ShareArgs) -> Result<()> {
             bail!("Preset has no `sources` defined.");
         }
         if !args.crop.is_empty() {
-            bail!("`--crop` cannot override preset sources without `--window`/`--monitor`/`--source`.");
+            bail!(
+                "`--crop` cannot override preset sources without `--window`/`--monitor`/`--source`."
+            );
         }
         preset_cfg
             .sources
@@ -400,6 +401,13 @@ async fn run_share(args: ShareArgs) -> Result<()> {
         bitrate_bps: bitrate_kbps * 1000,
     };
 
+    #[cfg(target_os = "windows")]
+    let windows: Vec<_> = specs
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| !matches!(spec.target, CaptureTarget::MonitorIndex(_)))
+        .map(|(index, _)| index)
+        .collect();
     let session = RunningSession::start(StreamConfig {
         specs,
         layout,
@@ -410,6 +418,16 @@ async fn run_share(args: ShareArgs) -> Result<()> {
     })
     .await?;
 
+    #[cfg(target_os = "windows")]
+    let session = {
+        let mut session = session;
+        if args.keep_visible {
+            for index in windows {
+                session.keep_visible(index, true)?;
+            }
+        }
+        session
+    };
     session.wait_with_ctrl_c().await
 }
 
