@@ -1,98 +1,145 @@
-# beamsen
+<p align="center">
+  <img src="assets/beamsen.png" width="104" height="104" alt="Beamsen logo">
+</p>
 
-Beam a screen, an application window, or a composite of multiple windows live to your phone or another device over LAN—with low RAM, single standalone binary (~8 MB including desktop GUI), and minimal CPU/GPU overhead.
+# Beamsen
 
-Built in Rust for **Windows** and **Linux**.
+Stream a window, a display, or a custom layout from **Windows or Linux** to a browser on your local network. Scan a QR code to watch on your phone, tablet, or another computer. The viewer runs entirely in the browser.
 
-## Why
+If you present from a single monitor, you can keep your slides full screen and follow the meeting on your phone. Crop the participant grid from Google Meet, add the chat pane from Discord, and stack them vertically for a portrait screen.
 
-When sharing your screen in Google Meet or Discord on a single monitor, your meeting chat, participant cameras, and preview get hidden behind the app you're presenting. **beamsen** lets you cast the Meet/Discord window (or cropped chat + video grid tiles) to your phone over Wi-Fi in seconds—no mobile app install required.
+Beamsen streams **video only**. Audio and input stay on the host computer.
 
-## Quick Start (Windows)
+## Start a stream
 
-Double-click `beamsen.exe` (or run `beamsen gui`) to open the **desktop GUI** — pick windows/monitors, choose crop presets, toggle JPEG or Hardware H.264, load/save presets, and scan the QR code right inside the window. Or use the CLI directly:
+1. Connect your computer and viewing device to the same local network.
+2. Open Beamsen. On Windows, launch `beamsen.exe` or search for **Beamsen** in Start after installation. On Linux, run `./beamsen` from the directory containing the executable. See [Build and install](#build-and-install) for setup.
+3. On **Windows**, search **Sources** and select a window or display. On **Linux**, the desktop picker opens when you start streaming.
+4. Choose **JPEG** for a first run on trusted Wi-Fi, then click **Start streaming**. On Linux, approve the windows or displays in the picker.
+5. Scan the QR code under **Connect a device** or use **Copy stream link**. To check the picture locally, click **Open viewer on this PC**.
 
-```powershell
-# Launch desktop GUI
-beamsen
+Tap the video to show the viewer controls. **Fit** keeps the whole picture visible, **Fill** crops it to the screen, and **Screenshot** saves the current frame as a PNG. You can also switch to **Fullscreen** and check the resolution and frame rate.
 
-# List available monitors and windows
-beamsen list
+**Keep the full link private.** The part after `#` grants access. Anyone with the link can watch while the stream is running. **Stop streaming** disconnects viewers and expires the link. Each new stream gets a fresh QR code.
 
-# Beam a single window
-beamsen share --window "Discord"
+## Set up your view
 
-# Keep the captured window drawing when another app covers it (Windows)
-beamsen share --window "Discord" --keep-visible
+- **Crop each source** with a preset such as **Right chat (28%)** or **Top Half (50%)**. For a custom region, enter `x,y,width,height` in pixels or percentages, measured from the top left. For example, `72%,0,28%,100%` keeps the rightmost 28% at full height.
+- **Arrange multiple sources** with **Up** and **Down**, then choose **Stack**, **Side by side**, or a two-column **Grid**.
+- **Save a setup** under **Presets** to reuse the sources, crops, layout, and video settings. Linux asks you to select the actual windows or displays each session.
+- **Tune the stream** with maximum width, frame rate, and JPEG quality or H.264 bitrate. The defaults are JPEG at quality 65, up to 960 pixels wide and 30 fps. Beamsen skips identical frames, so a static image can show 0 fps.
 
-# Beam only the chat pane (crop in % or pixels: x,y,w,h)
-beamsen share --window "Discord" --crop 72%,0,28%,100%
+### Keep covered video active on Windows
 
-# Stack two windows vertically for a portrait phone screen
-beamsen share --window "Meet" --window "Discord" --layout stack
+If Chrome or Discord goes blank behind a full-screen app, enable **Keep video active** beside the source. You can toggle it during a stream. Keep the source window open and unminimized on the active desktop.
 
-# Smooth 60fps Hardware H.264 stream with automatic HTTPS (`--tls` auto-enabled)
-beamsen share --window "Chrome" --codec h264 --fps 60 --max-width 1280
+Beamsen uses a transparent preview window to keep Chromium drawing while the source stays in place. You can switch back with **Alt+Tab**. This can also keep other Chromium windows rendering and increase power use. Clear the last checked source or stop streaming to close the preview.
 
-# Combine per-window crops in one command and save it as a preset
-beamsen share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0,28%,100%" --layout stack --save-preset meet-companion
+### Choose a video format
 
-# Next time, launch in one command:
-beamsen share --preset meet-companion
-```
+| Format | Host support | Browser and connection |
+| --- | --- | --- |
+| **JPEG** | Included on Windows and Linux | HTTP by default. Use a trusted network or enable **HTTPS**. |
+| **H.264** | Windows Media Foundation uses hardware or software encoding. Linux requires the optional OpenH264 build. | Enables HTTPS automatically. The viewer needs WebCodecs with H.264 decoding. |
 
-On the same Wi-Fi, scan the stream QR code or open the **full** LAN link from the terminal or **Copy stream link**. The part after `#` grants access to the video. Anyone with the link can watch until you stop. Each new session generates a fresh link.
+For HTTPS, choose **Set up phone certificate** and scan the setup QR code. The page includes Android and iPhone instructions for trusting the local certificate authority (CA). Only trust a CA from a computer you control. Then select **Show stream QR** and scan the stream code to watch.
 
-JPEG uses unencrypted HTTP by default. Use it only on a trusted network or enable **HTTPS** (`--tls`). H.264 enables HTTPS automatically. If you use the separate certificate setup QR code, scan the stream QR code again to watch.
+The host reuses its local CA across sessions. Its certificate and private key live in the `tls` directory under the user configuration folder. Keep `ca-key.pem` private.
 
-### Keeping a covered window active on Windows
+## Build and install
 
-If a Chrome or Discord video goes blank behind another app, restore the window from the taskbar and select **Keep video active** beside that source. You can also toggle it while streaming. The CLI flag `--keep-visible` applies to all selected windows.
-
-The window stays in place, including when maximized. You can switch with **Alt+Tab** and open new windows normally. Keep the shared window unminimized on the active desktop. A transparent helper window uses Chromium's taskbar preview behavior. This can keep other Chromium windows rendering and increase power use while enabled. Clear the last checked source or stop the stream to close the helper.
-
-This mode does not change browser policies or Discord startup settings. **Earlier browser settings** offers optional removal of matching Chrome or Edge settings from older releases. Only remove them if you know Beamsen set them. Older releases did not save the original values or Discord shortcuts.
-
-### Managing Presets
-
-```powershell
-beamsen preset init            # Create a starter presets.toml with examples
-beamsen preset list            # List saved presets
-beamsen preset path            # Show active config file location
-beamsen preset delete <name>   # Delete a saved preset
-```
-
-By default, `beamsen` checks `./beamsen.toml` in the current directory and falls back to `%APPDATA%\beamsen\presets.toml` (Windows) or `~/.config/beamsen/presets.toml` (Linux). You can also pass `--config <path>` to any command.
-
-## Quick Start (Linux — Wayland & X11)
-
-On Linux, **beamsen** uses `xdg-desktop-portal` + PipeWire so it works on GNOME, KDE, Hyprland, Sway, and portal-enabled X11 desktops:
-
-```bash
-# Opens the native desktop picker (select one or more windows/monitors)
-beamsen share
-
-# With portrait stacking & cropping
-beamsen share --portal --layout stack --crop 0,0,100%,100% --crop 72%,0,28%,100%
-```
-
-## Building from Source
+Install stable Rust with Cargo and run the commands from the repository root. The executable includes the desktop interface, CLI, and browser viewer.
 
 ### Windows
+
+Use a Windows Rust toolchain with a resource compiler. The MSVC build uses `rc.exe` from the Windows SDK. The GNU build uses `windres`.
+
 ```powershell
-cargo build --release
-# Optional per-user install for Windows Start search
+cargo build --release --locked
+.\target\release\beamsen.exe
+```
+
+For a per-user installation, close the installed copy and run the [Windows installer script](install-windows.ps1) from the repository root.
+
+```powershell
 .\install-windows.ps1
 ```
 
-Search for **Beamsen** in Start. The script copies the executable to `%LOCALAPPDATA%\Programs\Beamsen` and adds a shortcut for your account. Close the installed app and rerun the script after rebuilding to update it.
+The script copies the executable and icon to `%LOCALAPPDATA%\Programs\Beamsen` and creates a **Beamsen** shortcut in Windows Start. Rerun the script after rebuilding to update the installed copy.
 
-The [SVG logo](assets/beamsen.svg) is the viewer favicon. The desktop app uses PNG and Windows icon sizes rendered from it. To refresh those after editing the SVG, follow the two commands in [render-icons.cjs](assets/render-icons.cjs) before building.
+### Linux
 
-### Linux (Ubuntu / Debian)
+Capture uses PipeWire and the ScreenCast portal. Your Wayland or X11 desktop needs a running `xdg-desktop-portal` service and a compatible desktop backend.
+
+On Ubuntu or Debian, install the build dependencies and compile the app.
+
 ```bash
-sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-dev
-cargo build --release
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libclang-dev libpipewire-0.3-dev libspa-0.2-dev
+cargo build --release --locked
+./target/release/beamsen
 ```
 
-On Windows, `--codec h264` uses a Windows Media Foundation hardware or software encoder. On Linux, build with `cargo build --release --features h264` to enable OpenH264, then run `./target/release/beamsen share --codec h264`. The viewer uses WebCodecs for H.264 playback.
+To include H.264 support, build with `cargo build --release --locked --features h264`.
+
+## Command line
+
+The following PowerShell examples run from the repository root after a Windows build. Press **Ctrl+C** to stop a CLI stream.
+
+```powershell
+$beam = ".\target\release\beamsen.exe"
+
+# List windows and displays with their current 1-based indices
+& $beam list
+
+# Share a window by title and keep covered video active
+& $beam share --window "Discord" --keep-visible
+
+# Share the first display using H.264 over HTTPS
+& $beam share --monitor 1 --codec h264 --fps 60 --max-width 1280
+
+# Stack a meeting above a cropped chat pane and save the setup
+& $beam share --source "window:Meet@0,0,100%,60%" --source "window:Discord@72%,0,28%,100%" --layout stack --save-preset meeting
+
+# Reuse the setup with a different frame rate
+& $beam share --preset meeting --fps 15
+
+# Show all capture, layout, and encoding options
+& $beam share --help
+```
+
+Window matching is case-insensitive. If several titles match, use `--window-index` with the index from `list`. For multiple sources, repeat `--source` in display order. The layout values are `stack`, `side`, and `grid`.
+
+On Linux, `share` opens the system picker. Repeated crops apply in the order the portal returns the sources.
+
+```bash
+./target/release/beamsen share
+./target/release/beamsen share --portal --layout stack --crop "0,0,100%,60%" --crop "72%,0,28%,100%"
+```
+
+### Preset files
+
+Use `preset path` to find the active TOML file, `preset list` to see saved setups, `preset init` to create an example file, and `preset delete <name>` to remove a setup.
+
+Beamsen uses an existing `beamsen.toml` in the working directory first. Otherwise it uses the user configuration file.
+
+| Platform | Default preset file |
+| --- | --- |
+| Windows | `%APPDATA%\beamsen\presets.toml` |
+| Linux | `$XDG_CONFIG_HOME/beamsen/presets.toml` or `~/.config/beamsen/presets.toml` |
+
+Pass `--config <path>` to `share` or a preset subcommand to select a specific file, for example `& $beam preset list --config ".\team.toml"`.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The phone cannot connect | Try **Open viewer on this PC**. Check that both devices can reach each other on the LAN and the host firewall allows the selected TCP port (default `8080`). |
+| The viewer asks for a link or shows “Stream unavailable” | Scan the current stream QR or use **Copy stream link**. The address printed below the QR omits the access key. |
+| H.264 playback fails | Check that the browser trusts the host certificate and supports H.264 through WebCodecs. Try JPEG to check connectivity. |
+| A covered window freezes | Restore the window and keep it on the active desktop. On Windows, try **Keep video active**. |
+| The Linux picker fails to open | Check that PipeWire and the ScreenCast portal backend for your desktop are running. |
+
+## License
+
+Beamsen is licensed under the [GNU General Public License v3.0 only](LICENSE).
