@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Beamsen
+GenericName=Screen Streaming
+Comment=Stream windows and displays to a browser on your local network
+Exec=beamsen gui
+Icon=beamsen
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=screen;share;stream;cast;mirror;

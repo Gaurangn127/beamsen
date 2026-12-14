@@ -10,10 +10,55 @@ If you present from a single monitor, you can keep your slides full screen and f
 
 Beamsen streams **video only**. Audio and input stay on the host computer.
 
+## Install
+
+Choose a download for your x64 computer from [GitHub releases](https://github.com/Gaurangn127/beamsen/releases) or [build from source](#build-from-source). The examples use version `0.1.0`. Close Beamsen before upgrading. Uninstalling keeps your presets and local certificates.
+
+### Windows
+
+Run **`Beamsen-0.1.0-windows-x64-setup.exe`** to install Beamsen for your account. Choose a folder on first install. Setup adds Beamsen to **Start** and offers a desktop shortcut and an optional user PATH entry. With PATH enabled, open a new terminal and run `beamsen --help`.
+
+Run a newer setup to upgrade in place. To remove Beamsen, open **Settings → Apps → Installed apps → Beamsen → Uninstall**.
+
+For a standalone copy, launch **`Beamsen-0.1.0-windows-x64-portable.exe`** directly. It uses the same user settings as the installed app.
+
+### Linux
+
+Beamsen needs PipeWire and a ScreenCast portal backend for your desktop. The prebuilt packages target x86-64 systems with glibc. If your distribution has an older glibc than the package requires, build locally.
+
+**AppImage** — make the file executable and launch it directly. The AppImage uses your system's PipeWire and graphics libraries.
+
+```bash
+chmod +x Beamsen-0.1.0-x86_64.AppImage
+./Beamsen-0.1.0-x86_64.AppImage
+```
+
+If FUSE is unavailable, run `./Beamsen-0.1.0-x86_64.AppImage --appimage-extract-and-run`.
+
+**Debian or Ubuntu** — install the downloaded package with APT, then open Beamsen from the applications menu or run `beamsen`.
+
+```bash
+sudo apt install ./beamsen_0.1.0_amd64.deb
+```
+
+Remove it with `sudo apt remove beamsen`.
+
+**Fedora and compatible RPM systems** — install with `sudo dnf install ./beamsen-0.1.0.x86_64.rpm` and remove with `sudo dnf remove beamsen`.
+
+**Per-user installation** — unpack the archive and run the included installer as your regular user. This also works on other compatible Linux distributions.
+
+```bash
+tar -xzf beamsen-0.1.0-linux-x64.tar.gz
+cd beamsen-0.1.0-linux-x64
+./install.sh
+```
+
+Open **Beamsen** from the applications menu or run `~/.local/bin/beamsen`. To remove it, run `"${XDG_DATA_HOME:-$HOME/.local/share}/beamsen/uninstall.sh"`.
+
 ## Start a stream
 
 1. Connect your computer and viewing device to the same local network.
-2. Open Beamsen. On Windows, launch `beamsen.exe` or search for **Beamsen** in Start after installation. On Linux, run `./beamsen` from the directory containing the executable. See [Build and install](#build-and-install) for setup.
+2. Open **Beamsen** from Start, the applications menu, or the standalone download.
 3. On **Windows**, search **Sources** and select a window or display. On **Linux**, the desktop picker opens when you start streaming.
 4. Choose **JPEG** for a first run on trusted Wi-Fi, then click **Start streaming**. On Linux, approve the windows or displays in the picker.
 5. Scan the QR code under **Connect a device** or use **Copy stream link**. To check the picture locally, click **Open viewer on this PC**.
@@ -46,7 +91,7 @@ For HTTPS, choose **Set up phone certificate** and scan the setup QR code. The p
 
 The host reuses its local CA across sessions. Its certificate and private key live in the `tls` directory under the user configuration folder. Keep `ca-key.pem` private.
 
-## Build and install
+## Build from source
 
 Install stable Rust with Cargo and run the commands from the repository root. The executable includes the desktop interface, CLI, and browser viewer.
 
@@ -59,13 +104,13 @@ cargo build --release --locked
 .\target\release\beamsen.exe
 ```
 
-For a per-user installation, close the installed copy and run the [Windows installer script](install-windows.ps1) from the repository root.
+To build the setup wizard, install NSIS 3 and run the packaging script from PowerShell. Adjust the compiler path if needed.
 
 ```powershell
-.\install-windows.ps1
+.\packaging\windows\build.ps1 -MakeNSIS "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
 ```
 
-The script copies the executable and icon to `%LOCALAPPDATA%\Programs\Beamsen` and creates a **Beamsen** shortcut in Windows Start. Rerun the script after rebuilding to update the installed copy.
+The default folder is `%LOCALAPPDATA%\Programs\Beamsen`. For unattended setup, pass `/S` with optional `/CLI` and `/DESKTOP` switches. For a development copy with a Start shortcut only, run [install-windows.ps1](install-windows.ps1) after building.
 
 ### Linux
 
@@ -81,6 +126,12 @@ cargo build --release --locked
 ```
 
 To include H.264 support, build with `cargo build --release --locked --features h264`.
+
+Run `bash packaging/linux/install.sh` to install your local build for your account. To create the AppImage, DEB, RPM, and tar archive, install nFPM (CI uses 2.49.2), GNU tar, gzip, curl, gettext (`envsubst`), and squashfs-tools. Run `bash packaging/linux/build.sh`. The first build downloads and verifies the AppImage runtime.
+
+### Installer artifacts
+
+Both packaging scripts write to `target/dist/`. The [CI workflow](.github/workflows/ci.yml) collects all six files and `SHA256SUMS` into a **beamsen-release** artifact. Extract the ZIP and run `sha256sum -c SHA256SUMS` inside the extracted folder to verify it. To generate checksums locally, place both platforms' outputs in `target/dist/` and run `bash packaging/checksums.sh` from the repository root.
 
 ## Command line
 

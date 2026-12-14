@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     tags: ["v*"]
@@ -14,26 +15,114 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release
-      - run: cargo build --release
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Build Windows setup
+        run: |
+          choco install nsis -y --no-progress
+          .\packaging\windows\build.ps1 -MakeNSIS "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+      - name: Test install, upgrade and uninstall
+        run: |
+          $setup = (Get-Item target\dist\*-setup.exe).FullName
+          $app = "$env:LOCALAPPDATA\Programs\Beamsen"
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Beamsen.lnk'
+          $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Beamsen.lnk'
+          $originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          foreach ($pass in 1,2) {
+            $flags = if ($pass -eq 1) { '/S /DESKTOP /CLI' } else { '/S' }
+            $result = Start-Process $setup -ArgumentList $flags -Wait -PassThru -WindowStyle Hidden
+            if ($result.ExitCode -ne 0 -or !(Test-Path $link)) { throw "Installation failed on pass $pass" }
+            if (!(Test-Path $desktop)) { throw 'Missing desktop shortcut' }
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            if (($userPath -split ';') -notcontains $app) { throw 'Missing CLI path' }
+            & "$app\beamsen.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "Installed CLI failed" }
+          }
+          $result = Start-Process "$app\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+          if ($result.ExitCode -ne 0 -or (Test-Path $link) -or (Test-Path "$app\beamsen.exe")) { throw "Uninstall failed" }
+          if ((Test-Path $desktop) -or ([string][Environment]::GetEnvironmentVariable('Path','User') -ne [string]$originalPath)) { throw 'Shortcut or PATH cleanup failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beamsen-windows-installers
+          path: target/dist/*.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: beamsen-windows-x64
           path: target/release/beamsen.exe
 
   check-linux:
-    runs-on: ubuntu-latest
+    # Keep the glibc baseline stable across Linux downloads.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux capture system headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-dev
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-dev desktop-file-utils squashfs-tools gettext-base rpm
+      - name: Install nFPM
+        run: |
+          curl -fsSL --retry 3 https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz -o "$RUNNER_TEMP/nfpm.tar.gz"
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C "$RUNNER_TEMP" nfpm
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release
-      - run: cargo build --release
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Build Linux packages
+        run: bash packaging/linux/build.sh
+      - name: Test AppImage and inspect RPM
+        run: |
+          target/dist/*.AppImage --appimage-extract-and-run --version
+          rpm -K --nosignature target/dist/*.rpm
+          rpm -qpl target/dist/*.rpm | grep -Fx /usr/bin/beamsen
+      - name: Test Debian package
+        run: |
+          sudo apt-get install -y ./target/dist/*.deb
+          /usr/bin/beamsen --version
+          desktop-file-validate /usr/share/applications/beamsen.desktop
+          sudo apt-get remove -y beamsen
+          test ! -e /usr/bin/beamsen
+      - name: Test per-user install, upgrade and uninstall
+        run: |
+          tar -xzf target/dist/*.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"/beamsen-*-linux-x64
+          export XDG_DATA_HOME="$RUNNER_TEMP/test data"
+          ./install.sh
+          ./install.sh
+          "$HOME/.local/bin/beamsen" --version
+          desktop-file-validate "$XDG_DATA_HOME/applications/beamsen.desktop"
+          "$XDG_DATA_HOME/beamsen/uninstall.sh"
+          test ! -e "$HOME/.local/bin/beamsen"
+          test ! -e "$XDG_DATA_HOME/applications/beamsen.desktop"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beamsen-linux-installers
+          path: |
+            target/dist/*.deb
+            target/dist/*.rpm
+            target/dist/*.AppImage
+            target/dist/*.tar.gz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: beamsen-linux-x64
           path: target/release/beamsen
+
+  release-files:
+    needs: [check-windows, check-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: beamsen-*-installers
+          merge-multiple: true
+          path: target/dist
+      - run: bash packaging/checksums.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beamsen-release
+          path: target/dist/
+          if-no-files-found: error

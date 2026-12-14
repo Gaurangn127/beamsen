@@ -1,0 +1,51 @@
+name: beamsen
+arch: amd64
+platform: linux
+version: "${BEAMSEN_VERSION}"
+maintainer: Beamsen contributors <Gaurangn127@users.noreply.github.com>
+section: video
+priority: optional
+homepage: https://github.com/Gaurangn127/beamsen
+license: GPL-3.0-only
+description: |
+  Stream a desktop or window to a local browser
+  Choose sources through the desktop portal, crop and arrange them,
+  and share a browser viewer with a QR code.
+contents:
+  - src: "${BEAMSEN_BINARY}"
+    dst: /usr/bin/beamsen
+    file_info:
+      mode: 0755
+  - src: packaging/linux/beamsen.desktop
+    dst: /usr/share/applications/beamsen.desktop
+    file_info:
+      mode: 0644
+  - src: assets/beamsen.png
+    dst: /usr/share/icons/hicolor/256x256/apps/beamsen.png
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/beamsen/copyright
+    file_info:
+      mode: 0644
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${BEAMSEN_GLIBC})
+      - libgcc-s1
+      - libpipewire-0.3-0t64 | libpipewire-0.3-0
+      - pipewire
+      - xdg-desktop-portal
+      - libxkbcommon0
+      - libgl1
+      - libegl1
+  rpm:
+    depends:
+      - glibc >= ${BEAMSEN_GLIBC}
+      - libgcc_s.so.1()(64bit)
+      - libpipewire-0.3.so.0()(64bit)
+      - pipewire
+      - xdg-desktop-portal
+      - libxkbcommon.so.0()(64bit)
+      - libGL.so.1()(64bit)
+      - libEGL.so.1()(64bit)
