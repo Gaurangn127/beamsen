@@ -18,7 +18,7 @@ Var ExistingDir
 !define ROOT "..\.."
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\Beamsen"
 Name "Beamsen"
-OutFile "${ROOT}\target\dist\Beamsen-${VERSION}-windows-x64-setup.exe"
+OutFile "${ROOT}\target\dist\Beamsen-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Beamsen"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Beamsen"

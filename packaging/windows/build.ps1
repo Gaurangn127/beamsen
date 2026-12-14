@@ -45,4 +45,4 @@ try {
 & $MakeNSIS /V2 "/DVERSION=$version" "$PSScriptRoot\beamsen.nsi"
 if ($LASTEXITCODE -ne 0) { throw "NSIS failed with exit code $LASTEXITCODE" }
 Copy-Item -LiteralPath $app -Destination "$dist\Beamsen-$version-windows-x64-portable.exe"
-Get-Item "$dist\Beamsen-$version-windows-x64-*.exe"
+Get-Item "$dist\Beamsen-windows-x64-setup.exe", "$dist\Beamsen-$version-windows-x64-portable.exe"

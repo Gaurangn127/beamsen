@@ -39,7 +39,7 @@ mksquashfs "$appdir" "$stage/image.squashfs" -noappend -all-root -no-xattrs -no-
     -p 'usr/bin/beamsen m 0755 0 0' \
     -p 'AppRun s 0777 0 0 usr/bin/beamsen' \
     -p '.DirIcon s 0777 0 0 beamsen.png'
-image="$stage/Beamsen-$version-x86_64.AppImage"
+image="$stage/Beamsen-x86_64.AppImage"
 cat "$runtime" "$stage/image.squashfs" > "$image"
 chmod 755 "$image"
 

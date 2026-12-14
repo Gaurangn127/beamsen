@@ -6,21 +6,29 @@
 
 Stream a window, a display, or a custom layout from **Windows or Linux** to a browser on your local network. Scan a QR code to watch on your phone, tablet, or another computer. The viewer runs entirely in the browser.
 
+<p align="center">
+  <a href="https://github.com/Gaurangn127/beamsen/releases/latest/download/Beamsen-windows-x64-setup.exe"><img src="assets/download-windows.svg" width="224" height="60" alt="Download Windows Setup (x64)"></a>
+  &nbsp;
+  <a href="https://github.com/Gaurangn127/beamsen/releases/latest/download/Beamsen-x86_64.AppImage"><img src="assets/download-linux.svg" width="224" height="60" alt="Download Linux AppImage (x86-64)"></a>
+  <br>
+  <a href="https://github.com/Gaurangn127/beamsen/releases/latest">All downloads and checksums</a> · <a href="#install">Installation instructions</a>
+</p>
+
 If you present from a single monitor, you can keep your slides full screen and follow the meeting on your phone. Crop the participant grid from Google Meet, add the chat pane from Discord, and stack them vertically for a portrait screen.
 
 Beamsen streams **video only**. Audio and input stay on the host computer.
 
 ## Install
 
-Choose a download for your x64 computer from [GitHub releases](https://github.com/Gaurangn127/beamsen/releases) or [build from source](#build-from-source). The examples use version `0.1.0`. Close Beamsen before upgrading. Uninstalling keeps your presets and local certificates.
+Choose a download for your x64 computer from the [latest release](https://github.com/Gaurangn127/beamsen/releases/latest) or [build from source](#build-from-source). For versioned files, replace `0.2.0` in the examples with the version you downloaded. Close Beamsen before upgrading. Uninstalling keeps your presets and local certificates.
 
 ### Windows
 
-Run **`Beamsen-0.1.0-windows-x64-setup.exe`** to install Beamsen for your account. Choose a folder on first install. Setup adds Beamsen to **Start** and offers a desktop shortcut and an optional user PATH entry. With PATH enabled, open a new terminal and run `beamsen --help`.
+Run **`Beamsen-windows-x64-setup.exe`** to install Beamsen for your account. Choose a folder on first install. Setup adds Beamsen to **Start** and offers a desktop shortcut and an optional user PATH entry. With PATH enabled, open a new terminal and run `beamsen --help`.
 
 Run a newer setup to upgrade in place. To remove Beamsen, open **Settings → Apps → Installed apps → Beamsen → Uninstall**.
 
-For a standalone copy, launch **`Beamsen-0.1.0-windows-x64-portable.exe`** directly. It uses the same user settings as the installed app.
+For a standalone copy, launch **`Beamsen-0.2.0-windows-x64-portable.exe`** directly. It uses the same user settings as the installed app.
 
 ### Linux
 
@@ -29,27 +37,27 @@ Beamsen needs PipeWire and a ScreenCast portal backend for your desktop. The pre
 **AppImage** — make the file executable and launch it directly. The AppImage uses your system's PipeWire and graphics libraries.
 
 ```bash
-chmod +x Beamsen-0.1.0-x86_64.AppImage
-./Beamsen-0.1.0-x86_64.AppImage
+chmod +x Beamsen-x86_64.AppImage
+./Beamsen-x86_64.AppImage
 ```
 
-If FUSE is unavailable, run `./Beamsen-0.1.0-x86_64.AppImage --appimage-extract-and-run`.
+If FUSE is unavailable, run `./Beamsen-x86_64.AppImage --appimage-extract-and-run`.
 
 **Debian or Ubuntu** — install the downloaded package with APT, then open Beamsen from the applications menu or run `beamsen`.
 
 ```bash
-sudo apt install ./beamsen_0.1.0_amd64.deb
+sudo apt install ./beamsen_0.2.0_amd64.deb
 ```
 
 Remove it with `sudo apt remove beamsen`.
 
-**Fedora and compatible RPM systems** — install with `sudo dnf install ./beamsen-0.1.0.x86_64.rpm` and remove with `sudo dnf remove beamsen`.
+**Fedora and compatible RPM systems** — install with `sudo dnf install ./beamsen-0.2.0.x86_64.rpm` and remove with `sudo dnf remove beamsen`.
 
 **Per-user installation** — unpack the archive and run the included installer as your regular user. This also works on other compatible Linux distributions.
 
 ```bash
-tar -xzf beamsen-0.1.0-linux-x64.tar.gz
-cd beamsen-0.1.0-linux-x64
+tar -xzf beamsen-0.2.0-linux-x64.tar.gz
+cd beamsen-0.2.0-linux-x64
 ./install.sh
 ```
 
@@ -132,6 +140,10 @@ Run `bash packaging/linux/install.sh` to install your local build for your accou
 ### Installer artifacts
 
 Both packaging scripts write to `target/dist/`. The [CI workflow](.github/workflows/ci.yml) collects all six files and `SHA256SUMS` into a **beamsen-release** artifact. Extract the ZIP and run `sha256sum -c SHA256SUMS` inside the extracted folder to verify it. To generate checksums locally, place both platforms' outputs in `target/dist/` and run `bash packaging/checksums.sh` from the repository root.
+
+### Publishing a release
+
+Update the package version in `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, and commit both files. Push the release commit and a matching tag such as `v0.2.0`. GitHub Actions checks the tag against the version, tests the Windows and Linux packages, and publishes the six downloads and `SHA256SUMS` to GitHub Releases. Only a tag push triggers publication. Keep the Setup and AppImage filenames stable for the download buttons.
 
 ## Command line
 

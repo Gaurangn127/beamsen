@@ -1,6 +1,6 @@
 [package]
 name = "beamsen"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Beam a screen, application window, or set of windows live to other devices"
 license = "GPL-3.0-only"

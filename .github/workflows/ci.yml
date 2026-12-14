@@ -8,6 +8,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check-windows:
     runs-on: windows-latest
@@ -23,7 +26,7 @@ jobs:
           .\packaging\windows\build.ps1 -MakeNSIS "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
       - name: Test install, upgrade and uninstall
         run: |
-          $setup = (Get-Item target\dist\*-setup.exe).FullName
+          $setup = (Get-Item target\dist\Beamsen-windows-x64-setup.exe).FullName
           $app = "$env:LOCALAPPDATA\Programs\Beamsen"
           $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Beamsen.lnk'
           $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Beamsen.lnk'
@@ -74,7 +77,7 @@ jobs:
         run: bash packaging/linux/build.sh
       - name: Test AppImage and inspect RPM
         run: |
-          target/dist/*.AppImage --appimage-extract-and-run --version
+          target/dist/Beamsen-x86_64.AppImage --appimage-extract-and-run --version
           rpm -K --nosignature target/dist/*.rpm
           rpm -qpl target/dist/*.rpm | grep -Fx /usr/bin/beamsen
       - name: Test Debian package
@@ -115,6 +118,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Check release tag against Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this build"
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           pattern: beamsen-*-installers
@@ -126,3 +137,33 @@ jobs:
           name: beamsen-release
           path: target/dist/
           if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: release-files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: beamsen-release
+          path: target/dist
+      - name: Publish verified installers to GitHub Releases
+        working-directory: target/dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          Stream windows or displays to a browser on your local network. Scan the QR code on your phone to start watching. Beamsen streams video only.
+
+          - **Windows x64** — Run `Beamsen-windows-x64-setup.exe` for Start menu integration, or choose the portable EXE.
+          - **Linux x86-64** — Run `chmod +x Beamsen-x86_64.AppImage` and open the AppImage. DEB, RPM and a per-user tar archive are also available. Linux requires PipeWire and a ScreenCast portal.
+
+          Close Beamsen before upgrading. Use `SHA256SUMS` to verify your download.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Beamsen $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
+            *.exe *.AppImage *.deb *.rpm *.tar.gz SHA256SUMS
