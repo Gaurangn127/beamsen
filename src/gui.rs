@@ -202,7 +202,9 @@ fn heading(text: &str, size: f32) -> RichText {
 
 fn configure_style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut family = fonts.families[&egui::FontFamily::Proportional].clone();
+    let family = fonts.families[&egui::FontFamily::Proportional].clone();
+    #[cfg(target_os = "windows")]
+    let mut family = family;
     #[cfg(target_os = "windows")]
     if let Some(path) = std::env::var_os("WINDIR") {
         let dir = std::path::PathBuf::from(path).join("Fonts");
@@ -365,6 +367,8 @@ struct BeamsenApp {
     session: Option<RunningSession>,
     qr_texture: Option<egui::TextureHandle>,
     show_ca_qr: bool,
+    #[cfg(target_os = "linux")]
+    firewall: crate::firewall::Firewall,
     status_note: Option<String>,
     error_msg: Option<String>,
     show_presets: bool,
@@ -401,6 +405,8 @@ impl BeamsenApp {
             session: None,
             qr_texture: None,
             show_ca_qr: false,
+            #[cfg(target_os = "linux")]
+            firewall: Default::default(),
             status_note: None,
             error_msg: None,
             show_presets: false,
@@ -565,6 +571,8 @@ impl BeamsenApp {
     }
 
     fn stop_stream(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.firewall.close();
         self.error_msg = None;
         if let Some(mut session) = self.session.take()
             && let Err(err) = self.rt.block_on(session.stop())
@@ -1136,6 +1144,8 @@ impl BeamsenApp {
                 next_qr = Some(new_url);
             }
         });
+        #[cfg(target_os = "linux")]
+        self.firewall.ui(ui, base);
         if let Some(url) = next_qr {
             self.load_qr_for_url(ui.ctx(), &url);
         }
@@ -1232,6 +1242,8 @@ fn keep_control(ui: &mut egui::Ui, enabled: &mut bool) -> bool {
 
 impl eframe::App for BeamsenApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        self.firewall.poll(ui.ctx(), &mut self.error_msg);
         if self
             .session
             .as_ref()

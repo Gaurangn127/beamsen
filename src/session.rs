@@ -184,10 +184,12 @@ async fn run_pipeline(
     Ok(())
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "windows", feature = "h264"))]
     use crate::capture::CaptureTarget;
+    #[cfg(any(target_os = "windows", feature = "h264"))]
     use crate::encode::{CodecKind, PACKET_H264_KEY};
 
     #[tokio::test]
@@ -199,6 +201,7 @@ mod tests {
             lan_url: String::new(),
             tls: false,
             hub: hub.clone(),
+            #[cfg(target_os = "windows")]
             preview: Default::default(),
             capture_handle: None,
             encode_task: Some(tokio::spawn(async { anyhow::bail!("encoding failed") })),
@@ -217,6 +220,7 @@ mod tests {
         assert!(hub.is_closed());
     }
 
+    #[cfg(any(target_os = "windows", feature = "h264"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn static_h264_rejoins_with_self_contained_frame() {
         let hub = FrameHub::new(1);

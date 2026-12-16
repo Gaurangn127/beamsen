@@ -75,6 +75,9 @@ done < "$source_dir/beamsen.desktop" > "$tmp/beamsen.desktop"
 chmod 644 "$tmp/beamsen.desktop"
 install -m644 "$assets/beamsen.png" "$tmp/beamsen.png"
 install -m644 "$license" "$tmp/LICENSE"
+if [[ -f "$source_dir/OPENH264-LICENSE" ]]; then
+    cat "$source_dir/OPENH264-LICENSE" >> "$tmp/LICENSE"
+fi
 install -m755 "$source_dir/install.sh" "$tmp/uninstall.sh"
 # Stage beside the executable so replacing a running binary is an atomic rename.
 new_binary=$(mktemp "$HOME/.local/bin/.beamsen.XXXXXXXX")

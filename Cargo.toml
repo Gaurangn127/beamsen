@@ -1,12 +1,12 @@
 [package]
 name = "beamsen"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Beam a screen, application window, or set of windows live to other devices"
 license = "GPL-3.0-only"
 
 [features]
-default = []
+default = ["h264"]
 # Enable OpenH264 software H.264 encoding (requires a C/C++ compiler toolchain and HTTPS/localhost for browser WebCodecs).
 h264 = ["dep:openh264"]
 

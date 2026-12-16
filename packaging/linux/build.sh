@@ -16,6 +16,8 @@ mkdir -p target/dist
 stage=$(mktemp -d target/beamsen-build.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 export BEAMSEN_BINARY="$binary" BEAMSEN_VERSION="$version" BEAMSEN_GLIBC="${glibc#GLIBC_}"
+export BEAMSEN_LICENSE="$stage/LICENSE"
+cat LICENSE packaging/linux/OPENH264-LICENSE > "$BEAMSEN_LICENSE"
 envsubst < packaging/linux/nfpm.yaml > "$stage/nfpm.yaml"
 nfpm package --config "$stage/nfpm.yaml" --packager deb --target "$stage/beamsen_${version}_amd64.deb"
 nfpm package --config "$stage/nfpm.yaml" --packager rpm --target "$stage/beamsen-$version.x86_64.rpm"
@@ -34,7 +36,7 @@ appdir="$stage/Beamsen.AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/beamsen"
 install -m755 "$binary" "$appdir/usr/bin/beamsen"
 install -m644 packaging/linux/beamsen.desktop assets/beamsen.png "$appdir/"
-install -m644 LICENSE "$appdir/usr/share/doc/beamsen/copyright"
+install -m644 "$BEAMSEN_LICENSE" "$appdir/usr/share/doc/beamsen/copyright"
 mksquashfs "$appdir" "$stage/image.squashfs" -noappend -all-root -no-xattrs -no-progress -comp gzip \
     -p 'usr/bin/beamsen m 0755 0 0' \
     -p 'AppRun s 0777 0 0 usr/bin/beamsen' \
@@ -49,7 +51,7 @@ bundle="$stage/$name"
 mkdir "$bundle"
 install -m755 "$binary" "$bundle/beamsen"
 install -m755 packaging/linux/install.sh "$bundle/"
-install -m644 LICENSE assets/beamsen.png packaging/linux/beamsen.desktop "$bundle/"
+install -m644 "$BEAMSEN_LICENSE" assets/beamsen.png packaging/linux/beamsen.desktop "$bundle/"
 (
     cd "$stage"
     tar --owner=0 --group=0 --mode=755 -cf bundle.tar --no-recursion "$name" "$name/beamsen" "$name/install.sh"

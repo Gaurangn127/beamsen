@@ -24,7 +24,7 @@ contents:
     dst: /usr/share/icons/hicolor/256x256/apps/beamsen.png
     file_info:
       mode: 0644
-  - src: LICENSE
+  - src: "${BEAMSEN_LICENSE}"
     dst: /usr/share/doc/beamsen/copyright
     file_info:
       mode: 0644

@@ -5,6 +5,8 @@ mod compose;
 mod encode;
 #[cfg(target_os = "windows")]
 mod encode_mf;
+#[cfg(target_os = "linux")]
+mod firewall;
 mod gui;
 #[cfg(target_os = "windows")]
 mod occlusion;

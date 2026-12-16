@@ -20,7 +20,7 @@ Beamsen streams **video only**. Audio and input stay on the host computer.
 
 ## Install
 
-Choose a download for your x64 computer from the [latest release](https://github.com/Gaurangn127/beamsen/releases/latest) or [build from source](#build-from-source). For versioned files, replace `0.2.0` in the examples with the version you downloaded. Close Beamsen before upgrading. Uninstalling keeps your presets and local certificates.
+Choose a download for your x64 computer from the [latest release](https://github.com/Gaurangn127/beamsen/releases/latest) or [build from source](#build-from-source). For versioned files, replace `0.2.1` in the examples with the version you downloaded. Close Beamsen before upgrading. Uninstalling keeps your presets and local certificates.
 
 ### Windows
 
@@ -28,7 +28,7 @@ Run **`Beamsen-windows-x64-setup.exe`** to install Beamsen for your account. Cho
 
 Run a newer setup to upgrade in place. To remove Beamsen, open **Settings → Apps → Installed apps → Beamsen → Uninstall**.
 
-For a standalone copy, launch **`Beamsen-0.2.0-windows-x64-portable.exe`** directly. It uses the same user settings as the installed app.
+For a standalone copy, launch **`Beamsen-0.2.1-windows-x64-portable.exe`** directly. It uses the same user settings as the installed app.
 
 ### Linux
 
@@ -46,18 +46,18 @@ If FUSE is unavailable, run `./Beamsen-x86_64.AppImage --appimage-extract-and-ru
 **Debian or Ubuntu** — install the downloaded package with APT, then open Beamsen from the applications menu or run `beamsen`.
 
 ```bash
-sudo apt install ./beamsen_0.2.0_amd64.deb
+sudo apt install ./beamsen_0.2.1_amd64.deb
 ```
 
 Remove it with `sudo apt remove beamsen`.
 
-**Fedora and compatible RPM systems** — install with `sudo dnf install ./beamsen-0.2.0.x86_64.rpm` and remove with `sudo dnf remove beamsen`.
+**Fedora and compatible RPM systems** — install with `sudo dnf install ./beamsen-0.2.1.x86_64.rpm` and remove with `sudo dnf remove beamsen`.
 
 **Per-user installation** — unpack the archive and run the included installer as your regular user. This also works on other compatible Linux distributions.
 
 ```bash
-tar -xzf beamsen-0.2.0-linux-x64.tar.gz
-cd beamsen-0.2.0-linux-x64
+tar -xzf beamsen-0.2.1-linux-x64.tar.gz
+cd beamsen-0.2.1-linux-x64
 ./install.sh
 ```
 
@@ -74,6 +74,20 @@ Open **Beamsen** from the applications menu or run `~/.local/bin/beamsen`. To re
 Tap the video to show the viewer controls. **Fit** keeps the whole picture visible, **Fill** crops it to the screen, and **Screenshot** saves the current frame as a PNG. You can also switch to **Fullscreen** and check the resolution and frame rate.
 
 **Keep the full link private.** The part after `#` grants access. Anyone with the link can watch while the stream is running. **Stop streaming** disconnects viewers and expires the link. Each new stream gets a fresh QR code.
+
+### Connecting on Omarchy or another Linux system using UFW
+
+[Omarchy blocks incoming connections by default](https://omarchy.org/manual/security/). If the viewer opens on your PC but your phone times out, check that both devices are on the same trusted network. Guest Wi-Fi may prevent devices from reaching each other.
+
+1. Start streaming and click **Allow on local network** below the QR code.
+2. Approve the Linux authentication prompt. It may name **Python 3**, which runs Beamsen’s [embedded firewall helper](src/ufw.py).
+3. Scan the QR code. If you already scanned it, reload the viewer.
+
+The button appears on Linux systems with UFW installed. It needs active UFW, a graphical polkit agent, `pkexec`, Python 3, `ip` and `iptables`. It works with a private IPv4 LAN address and a stream port from 1024 to 65535.
+
+The temporary rule lets **any device on the local subnet** reach the selected TCP port on the PC’s current network interface. The private link is still required to watch. Beamsen appends the rule after existing UFW user rules and leaves saved firewall settings alone. **Remove temporary rule** closes the exception to new connections. **Stop streaming** also disconnects existing viewers. Starting another stream requires a fresh approval if the firewall still blocks it.
+
+Beamsen requests cleanup when you stop or quit. The helper also checks for network changes. If the helper itself is forcibly killed, a UFW reload or reboot clears the temporary rule. Other firewall managers and networks with client isolation need separate configuration.
 
 ## Set up your view
 
@@ -93,7 +107,9 @@ Beamsen uses a transparent preview window to keep Chromium drawing while the sou
 | Format | Host support | Browser and connection |
 | --- | --- | --- |
 | **JPEG** | Included on Windows and Linux | HTTP by default. Use a trusted network or enable **HTTPS**. |
-| **H.264** | Windows Media Foundation uses hardware or software encoding. Linux requires the optional OpenH264 build. | Enables HTTPS automatically. The viewer needs WebCodecs with H.264 decoding. |
+| **H.264** | Windows uses Media Foundation. Linux uses the OpenH264 software encoder in default builds. | Enables HTTPS automatically. The viewer needs WebCodecs with H.264 decoding. |
+
+If you use the JPEG-only v0.2.0 Linux packages, upgrade to v0.2.1 or later for H.264 and the UFW firewall helper.
 
 For HTTPS, choose **Set up phone certificate** and scan the setup QR code. The page includes Android and iPhone instructions for trusting the local certificate authority (CA). Only trust a CA from a computer you control. Then select **Show stream QR** and scan the stream code to watch.
 
@@ -133,7 +149,7 @@ cargo build --release --locked
 ./target/release/beamsen
 ```
 
-To include H.264 support, build with `cargo build --release --locked --features h264`.
+Default builds include OpenH264 from source and require a C++ compiler. For a JPEG-only Linux build, run `cargo build --release --locked --no-default-features`. To check a build, run `./target/release/beamsen share --help` and look for `h264` in the possible values for `--codec`.
 
 Run `bash packaging/linux/install.sh` to install your local build for your account. To create the AppImage, DEB, RPM, and tar archive, install nFPM (CI uses 2.49.2), GNU tar, gzip, curl, gettext (`envsubst`), and squashfs-tools. Run `bash packaging/linux/build.sh`. The first build downloads and verifies the AppImage runtime.
 
@@ -143,7 +159,7 @@ Both packaging scripts write to `target/dist/`. The [CI workflow](.github/workfl
 
 ### Publishing a release
 
-Update the package version in `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, and commit both files. Push the release commit and a matching tag such as `v0.2.0`. GitHub Actions checks the tag against the version, tests the Windows and Linux packages, and publishes the six downloads and `SHA256SUMS` to GitHub Releases. Only a tag push triggers publication. Keep the Setup and AppImage filenames stable for the download buttons.
+Update the package version in `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, and commit both files. To include release notes, add a file named for the tag, such as [`.github/releases/v0.2.1.md`](.github/releases/v0.2.1.md), to the commit. Push the release commit and a matching tag such as `v0.2.1`. GitHub Actions checks the tag against the version, tests the Windows and Linux packages, and publishes the six downloads and `SHA256SUMS` to GitHub Releases. Only a tag push triggers publication. Keep the Setup and AppImage filenames stable for the download buttons.
 
 ## Command line
 

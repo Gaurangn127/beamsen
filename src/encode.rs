@@ -230,11 +230,15 @@ fn encode_h264_openh264(
     };
     use openh264::formats::{BgraSliceU8, YUVBuffer};
 
-    if openh264_enc.is_none() {
+    let first_frame = openh264_enc.is_none();
+    if first_frame {
         let enc_cfg = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
+            .adaptive_quantization(false)
+            .background_detection(false)
             .bitrate(BitRate::from_bps(config.bitrate_bps))
             .max_frame_rate(FrameRate::from_hz(config.fps as f32))
+            // A static desktop may never produce a replacement frame.
             .skip_frames(false)
             .vui(VuiConfig::srgb());
         let api = openh264::OpenH264API::from_source();
@@ -244,7 +248,8 @@ fn encode_h264_openh264(
     }
 
     let enc = openh264_enc.as_mut().expect("OpenH264 encoder initialized");
-    if force_kf {
+    // The first encode initializes OpenH264 and produces an IDR automatically.
+    if force_kf && !first_frame {
         enc.force_intra_frame();
     }
     let bgra = BgraSliceU8::new(bgra_slice, (out_w as usize, out_h as usize));
